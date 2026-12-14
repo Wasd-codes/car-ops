@@ -3,7 +3,15 @@
  */
 
 const MAKES = "Toyota|Honda|Mazda|Subaru|Lexus|Acura|Nissan|Infiniti|Ford|Chevrolet|Chevy|GMC|Buick|Cadillac|Dodge|Ram|Jeep|Chrysler|Hyundai|Kia|Genesis|Volkswagen|VW|Audi|BMW|Mercedes-Benz|Mercedes|Porsche|Volvo|Tesla|Rivian|Lucid|Polestar|Mini|Mitsubishi|Pontiac|Scion";
-const MAKE_LIST = MAKES.split("|");
+const MAKE_RES = MAKES.split("|").map((mk) => [mk, new RegExp(`\\b${mk}\\b`, "i")]);
+const YM_RE = new RegExp(`\\b(199\\d|20[0-2]\\d)\\s+(${MAKES})\\s+([A-Za-z0-9\\-]+)(?:\\s+([A-Za-z0-9\\-\\.]+(?:\\s+[A-Za-z0-9\\-\\.]+)?))?`, "i");
+const YEAR_RE = /\b(199\d|20[0-2]\d)\b/;
+const DOM_RE = /\b(\d{1,3})\s+days?\s+(?:on\s+(?:market|cargurus|lot|autotrader|site)|listed)\b/i;
+const MILE_RES = [
+  [/\b(\d{1,3}(?:,\d{3})+)\s*(?:mi(?:les)?|mileage|odometer)\b/i, 1],
+  [/\b(\d{2,3})\s*k\s*(?:mi(?:les)?|mileage)\b/i, 1000],
+  [/(?:odometer|mileage)\s*[:\-]?\s*(\d{1,3}(?:,\d{3})+|\d{4,6})\b/i, 1],
+];
 
 const RED_FLAGS = [
   [/\bsalvage\b/i, "critical", "Salvage title"],
@@ -55,18 +63,14 @@ export function extractListingText(rawText, { sourceUrl = "" } = {}) {
     .map((m) => Number(m[1].replace(/,/g, ""))).find((n) => n >= 1500 && n <= 250000) ?? null;
 
   let mileage = null;
-  for (const [re, mult] of [
-    [/\b(\d{1,3}(?:,\d{3})+)\s*(?:mi(?:les)?|mileage|odometer)\b/i, 1],
-    [/\b(\d{2,3})\s*k\s*(?:mi(?:les)?|mileage)\b/i, 1000],
-    [/(?:odometer|mileage)\s*[:\-]?\s*(\d{1,3}(?:,\d{3})+|\d{4,6})\b/i, 1],
-  ]) {
+  for (const [re, mult] of MILE_RES) {
     const m = clean.match(re);
     const val = m ? Number(m[1].replace(/,/g, "")) * mult : 0;
     if (val >= 100 && val <= 500000) { mileage = val; break; }
   }
 
   let year = null, make = "", model = "", trim = "";
-  const ym = clean.match(new RegExp(`\\b(199\\d|20[0-2]\\d)\\s+(${MAKES})\\s+([A-Za-z0-9\\-]+)(?:\\s+([A-Za-z0-9\\-\\.]+(?:\\s+[A-Za-z0-9\\-\\.]+)?))?`, "i"));
+  const ym = clean.match(YM_RE);
   if (ym) {
     year = Number(ym[1]);
     make = ym[2].replace(/^vw$/i, "Volkswagen").replace(/^chevy$/i, "Chevrolet");
@@ -74,14 +78,16 @@ export function extractListingText(rawText, { sourceUrl = "" } = {}) {
     const t = (ym[4] || "").trim();
     if (t && !/^(for|sale|with|miles|mi|clean|title|auto|sedan|suv|\$)/i.test(t)) trim = t.split(/\s+/).slice(0, 2).join(" ");
   } else {
-    year = clean.match(/\b(199\d|20[0-2]\d)\b/) ? Number(clean.match(/\b(199\d|20[0-2]\d)\b/)[1]) : null;
-    make = MAKE_LIST.find((mk) => new RegExp(`\\b${mk}\\b`, "i").test(clean)) || "";
+    const yrM = clean.match(YEAR_RE);
+    year = yrM ? Number(yrM[1]) : null;
+    make = MAKE_RES.find(([, re]) => re.test(clean))?.[0] || "";
   }
 
   const title = /\bsalvage\b/i.test(clean) ? "salvage" : /\brebuilt\b/i.test(clean) ? "rebuilt" : /\bflood\b/i.test(clean) ? "flood" : /\blemon\b|\bbuyback\b/i.test(clean) ? "lemon" : "clean";
   const accidents = /\b(?:0|zero|no)\s+(?:reported\s+)?accidents?\b|\baccident[- ]free\b/i.test(clean) ? "0" : (clean.match(/\b([1-5])\s+(?:reported\s+)?accidents?\b/i)?.[1] || "");
   const owners = /\b(?:1|one|single)[- ]owner\b/i.test(clean) ? "1" : (clean.match(/\b([2-6])\s*(?:previous\s+)?owners?\b/i)?.[1] || "");
-  const dom = clean.match(/\b(\d{1,3})\s+days?\s+(?:on\s+(?:market|cargurus|lot|autotrader|site)|listed)\b/i) ? Number(RegExp.$1) : "";
+  const domM = clean.match(DOM_RE);
+  const dom = domM ? Number(domM[1]) : "";
   const seller_type = /\bcertified\s+pre-?owned\b|\bcpo\b/i.test(clean) ? "cpo" : /\bby\s+owner\b|\bprivate\s+(?:seller|party)\b/i.test(clean) ? "private" : /\bdealer(?:ship)?\b|\bdoc\s+fee\b|\bstock\s*#/i.test(clean) ? "dealer" : "";
   const locM = clean.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?),\s*([A-Z]{2})\b/);
   let source = "";

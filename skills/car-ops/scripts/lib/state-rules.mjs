@@ -2,6 +2,23 @@
  * 50-State (+ DC) Used Car Tax, Doc-Fee Cap, Trade-In Credit & Rust-Belt Rules + Shared Formatters.
  * Tuple: [code, name, baseTaxPct, docFeeCap, typicalDocFee, tradeTaxCredit, estTitleReg, rustBelt, notes]
  */
+export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+export const interp = (v, pts) => {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [[x1, y1], [x2, y2]] = [pts[i], pts[i + 1]];
+    if ((x1 <= x2 && v <= x1) || (x1 > x2 && v >= x1)) return y1;
+    if ((x1 <= x2 && v <= x2) || (x1 > x2 && v >= x2)) return y1 + ((v - x1) / (x2 - x1)) * (y2 - y1);
+  }
+  return pts.at(-1)[1];
+};
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const idx = i++; out[idx] = await fn(items[idx], idx); }
+  }));
+  return out;
+}
 export const num = (v, fb = 0) => {
   if (v == null || v === "" || v === true) return fb;
   const x = Number(String(v).replace(/[$,%\s,]/g, ""));
@@ -70,17 +87,16 @@ export const US_STATE_RULES = Object.fromEntries(
     c, { name, baseTaxPct, docFeeCap, typicalDocFee, tradeTaxCredit: Boolean(tc), estTitleReg, rustBelt: Boolean(rb), notes },
   ])
 );
+const BY_NAME = new Map(ROWS.map(([c, name]) => [name.toUpperCase(), c]));
+const RUST_RE = new RegExp(`(?:,\\s*|\\b)(?:${ROWS.filter((r) => r[7]).flatMap(([c, n]) => [c, n.toUpperCase()]).join("|")})\\b`);
 
 export function getStateRule(code) {
   if (!code) return null;
   const q = String(code).trim().toUpperCase();
-  if (US_STATE_RULES[q]) return { code: q, ...US_STATE_RULES[q] };
-  const hit = Object.entries(US_STATE_RULES).find(([, v]) => v.name.toUpperCase() === q);
-  return hit ? { code: hit[0], ...hit[1] } : null;
+  const c = US_STATE_RULES[q] ? q : BY_NAME.get(q);
+  return c ? { code: c, ...US_STATE_RULES[c] } : null;
 }
 
 export function isRustBeltLocation(loc) {
-  if (!loc) return false;
-  const t = String(loc).toUpperCase();
-  return Object.entries(US_STATE_RULES).some(([c, r]) => r.rustBelt && (new RegExp(`(?:,\\s*|\\b)${c}\\b`).test(t) || t.includes(r.name.toUpperCase())));
+  return Boolean(loc) && RUST_RE.test(String(loc).toUpperCase());
 }

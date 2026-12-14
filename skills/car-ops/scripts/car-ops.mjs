@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { getStateRule, isRustBeltLocation, num, money, money2, loanPmt } from "./lib/state-rules.mjs";
+import { getStateRule, isRustBeltLocation, num, money, money2, loanPmt, clamp, interp, mapLimit } from "./lib/state-rules.mjs";
 import { checkModelIntelligence } from "./lib/reliability-db.mjs";
 import { buildSearchUrls, scanCraigslistRss, parseCraigslistRss } from "./lib/portals.mjs";
 import { extractListingText, extractFromJsonLd, detectTrimAndSpecFraud, fetchListingUrl } from "./lib/ingest.mjs";
@@ -45,7 +45,6 @@ export function parseArgs(argv) {
 }
 
 const camelFlags = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v]));
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const cleanTsv = (v) => (v == null ? "" : String(v).replace(/[\t\r\n]+/g, " ").trim());
 const today = () => new Date().toISOString().slice(0, 10);
 const die = (msg) => { console.error(msg); process.exit(1); };
@@ -225,14 +224,6 @@ export function calculateDealScore(o = {}) {
   const deferredMaint = ownership ? ownership.deferredMaint : num(o.deferredMaint);
   const effectiveAsking = asking + deferredMaint * 0.6;
   const disc = market > 0 ? ((market - effectiveAsking) / market) * 100 : 0;
-  const interp = (v, pts) => {
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [[x1, y1], [x2, y2]] = [pts[i], pts[i + 1]];
-      if ((x1 <= x2 && v <= x1) || (x1 > x2 && v >= x1)) return y1;
-      if ((x1 <= x2 && v <= x2) || (x1 > x2 && v >= x2)) return y1 + ((v - x1) / (x2 - x1)) * (y2 - y1);
-    }
-    return pts.at(-1)[1];
-  };
   const priceR = interp(disc, [[12, 5], [6, 4.2], [0, 3.2], [-5, 2.2], [-12, 1]]);
   let histR = clamp(5 - (title !== "clean" ? 3 : 0) - (acc === 1 ? 1 : acc >= 2 ? 2.2 : 0) - (o.structuralAccident ? 1.5 : 0) - (own === 2 ? 0.3 : own === 3 ? 0.8 : own >= 4 ? 1.4 : 0), 1, 5);
   if (o.historyUnverified) histR = Math.min(histR, 3.2);
@@ -277,11 +268,15 @@ function readTsv(p, headers) {
   if (!fs.existsSync(p)) return [];
   const lines = fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n").trim().split("\n");
   if (lines.length <= 1) return [];
-  const fh = lines[0].split("\t");
-  return lines.slice(1).filter((l) => l.trim()).map((l) => {
-    const c = l.split("\t");
-    return Object.fromEntries(headers.map((h) => [h, fh.indexOf(h) !== -1 ? (c[fh.indexOf(h)] ?? "") : ""]));
-  });
+  const fh = lines[0].split("\t"), idx = headers.map((h) => fh.indexOf(h));
+  const out = [];
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const c = lines[i].split("\t"), obj = {};
+    for (let j = 0; j < headers.length; j++) obj[headers[j]] = idx[j] !== -1 ? (c[idx[j]] ?? "") : "";
+    out.push(obj);
+  }
+  return out;
 }
 
 const writeTsv = (p, h, rows) => writeAtomic(p, [h.join("\t"), ...rows.map((r) => h.map((k) => cleanTsv(r[k])).join("\t"))].join("\n") + "\n");
@@ -305,20 +300,42 @@ const patchRow = (row, src, skipEmpty = false) => {
   row.updated_at = today();
 };
 
-export function addOrUpsertDeal(dataDir, e, { allowDuplicate = false } = {}) {
+export function upsertDealsBatch(dataDir, entries, { allowDuplicate = false } = {}) {
+  if (!entries?.length) return [];
   initWorkspace(dataDir);
-  const dp = dealsFile(dataDir), rows = readTsv(dp, DEALS_H);
-  const vin = (e.vin || "").trim().toUpperCase(), url = (e.url || "").trim();
-  const hit = !allowDuplicate && rows.find((r) => (vin && r.vin.toUpperCase() === vin) || (url && r.url === url));
-  if (hit) { patchRow(hit, e, true); if (vin) hit.vin = vin; writeTsv(dp, DEALS_H, rows); return { action: "updated", row: hit }; }
-  const maxId = rows.reduce((m, r) => Math.max(m, Number(/^CAR-(\d+)$/i.exec(r.id)?.[1] || 0)), 0);
-  const row = Object.assign(Object.fromEntries(DEALS_H.map((k) => [k, cleanTsv(e[k])])), {
-    id: `CAR-${String(maxId + 1).padStart(3, "0")}`, added_at: today(), updated_at: today(),
-    status: VALID_STATUSES.includes(e.status) ? e.status : "discovered",
-    asking: cleanTsv(e.asking ?? e.price), seller_type: cleanTsv(e.seller_type ?? e.seller), vin, url, title: cleanTsv(e.title || "clean"),
-  });
-  rows.push(row); writeTsv(dp, DEALS_H, rows);
-  return { action: "added", row };
+  const dp = dealsFile(dataDir), rows = readTsv(dp, DEALS_H), results = [];
+  let maxId = rows.reduce((m, r) => Math.max(m, Number(/^CAR-(\d+)$/i.exec(r.id)?.[1] || 0)), 0);
+  const byVin = new Map(), byUrl = new Map();
+  for (const r of rows) {
+    if (r.vin) byVin.set(r.vin.toUpperCase(), r);
+    if (r.url) byUrl.set(r.url, r);
+  }
+  for (const e of entries) {
+    const vin = (e.vin || "").trim().toUpperCase(), url = (e.url || "").trim();
+    const hit = !allowDuplicate && ((vin && byVin.get(vin)) || (url && byUrl.get(url)));
+    if (hit) {
+      patchRow(hit, e, true);
+      if (vin) { hit.vin = vin; byVin.set(vin, hit); }
+      if (url) byUrl.set(url, hit);
+      results.push({ action: "updated", row: hit });
+      continue;
+    }
+    const row = Object.assign(Object.fromEntries(DEALS_H.map((k) => [k, cleanTsv(e[k])])), {
+      id: `CAR-${String(++maxId).padStart(3, "0")}`, added_at: today(), updated_at: today(),
+      status: VALID_STATUSES.includes(e.status) ? e.status : "discovered",
+      asking: cleanTsv(e.asking ?? e.price), seller_type: cleanTsv(e.seller_type ?? e.seller), vin, url, title: cleanTsv(e.title || "clean"),
+    });
+    rows.push(row);
+    if (vin) byVin.set(vin, row);
+    if (url) byUrl.set(url, row);
+    results.push({ action: "added", row });
+  }
+  writeTsv(dp, DEALS_H, rows);
+  return results;
+}
+
+export function addOrUpsertDeal(dataDir, e, opts = {}) {
+  return upsertDealsBatch(dataDir, [e], opts)[0];
 }
 
 export function updateDeal(dataDir, id, patch) {
@@ -347,6 +364,17 @@ const ctx = (f) => {
 const byId = (rows, id, u) => rows.find((r) => r.id.toUpperCase() === String(id || "").toUpperCase()) || die(u);
 const profOtd = (prof, price, extra = {}) => calculateOtd({ state: prof?.buyer?.state || "", price, taxRate: prof?.buyer?.sales_tax_rate_pct, docFee: prof?.buyer?.est_doc_fee_cap, titleReg: prof?.buyer?.est_title_reg_fee, ...extra });
 const profOwn = (prof, extra = {}) => ({ state: prof?.buyer?.state || "", milesPerYear: prof?.ownership?.miles_per_year || 12000, gasPrice: prof?.ownership?.gas_price_per_gal || 3.5, driverAge: prof?.ownership?.driver_age_bracket || "25_35", drivingRecord: prof?.ownership?.driving_record || "clean", coverage: prof?.ownership?.insurance_coverage || "full", ...extra });
+const evaluateLead = (ex, { prof, tracked = [], fallbackMake = "", fallbackModel = "", state = "", marketOverride = 0, recalls = 0, engine = "", historyUnverified = false, defaultDom = 20 }) => {
+  const make = ex.make || fallbackMake, model = ex.model || fallbackModel, asking = num(ex.asking ?? ex.price), st = state || prof?.buyer?.state || "";
+  const mi = make && model ? checkModelIntelligence({ make, model, year: ex.year, mileage: ex.mileage || 0, engine }) : null;
+  const mkt = make && model ? estimateFairMarket({ make, model, year: ex.year, mileage: ex.mileage, title: ex.title || "clean", sellerType: ex.seller_type || "dealer", trim: ex.trim, trackedRows: tracked }) : null;
+  const own = make && model ? estimateOwnershipCosts(profOwn(prof, { make, model, year: ex.year, mileage: ex.mileage, price: asking, trim: ex.trim, state: st, title: ex.title || "clean", modelIntel: mi })) : null;
+  const rustBelt = isRustBeltLocation(ex.location);
+  const otdEst = asking ? profOtd(prof, asking, { state: st, ...(ex.seller_type === "private" && { docFee: 0 }) }) : null;
+  const crit = mi?.pitfalls?.find((p) => p.severity === "critical");
+  const sc = asking && mkt ? calculateDealScore({ make, model, trim: ex.trim, state: st, asking, market: marketOverride || mkt.fairMarket, mileage: ex.mileage, year: ex.year, title: ex.title || "clean", accidents: ex.accidents || 0, owners: ex.owners || 1, recalls, reliability: mi?.recommendedReliabilityRating ?? 3.5, ownership: own, modelIntel: mi, historyUnverified, fees: ex.seller_type === "private" ? 4.8 : 3, rustRisk: rustBelt ? 2 : 4, dom: ex.dom || defaultDom, missingVin: !ex.vin }) : null;
+  return { make, model, asking, mi, mkt, own, rustBelt, otdEst, crit, sc };
+};
 const targetsOf = (f, p) => (f.make && f.model ? [{ make: f.make, model: f.model, min_year: num(f["min-year"], p?.criteria?.min_year || 2018), max_year: num(f["max-year"], p?.criteria?.max_year || new Date().getFullYear()), max_price: num(f["max-price"], p?.budget?.max_otd || 25000), max_mileage: num(f["max-miles"], p?.criteria?.max_mileage || 80000) }] : p?.targets?.length ? p.targets : die("No targets. Run 'init' or pass --make & --model."));
 
 const COMMANDS = {
@@ -356,8 +384,8 @@ const COMMANDS = {
     let nhtsaReachable = "not tested (--online)";
     if (f.online) try { await fetchJson("https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValuesExtended/1HGCM82633A004352?format=json", 6000); nhtsaReachable = "OK"; } catch (e) { nhtsaReachable = `FAILED (${e.message})`; }
     const liveApis = { marketcheck: Boolean(env.MARKETCHECK_API_KEY), autoDev: Boolean(env.AUTO_DEV_API_KEY) };
-    const info = { version: "2.3.0", os: `${process.platform} (${os.release()})`, node: process.version, skillDir: SKILL_DIR, dataDir: d, profileExists: fs.existsSync(path.join(d, "buyer-profile.yml")), dealsLedgerExists: fs.existsSync(dealsFile(d)), skillPaths, liveApis, nhtsaReachable };
-    emit(f, info, () => console.log(`Car-Ops Doctor (v2.3.0) | ${info.os} | Node ${info.node} | NHTSA: ${nhtsaReachable}\nLive APIs: Marketcheck=${liveApis.marketcheck ? "SET" : "unset"}, Auto.dev=${liveApis.autoDev ? "SET" : "unset"}\n` + skillPaths.map((s) => `  [${s.installed ? "OK" : "--"}] ${s.agent}: ${s.path}`).join("\n")));
+    const info = { version: "2.3.1", os: `${process.platform} (${os.release()})`, node: process.version, skillDir: SKILL_DIR, dataDir: d, profileExists: fs.existsSync(path.join(d, "buyer-profile.yml")), dealsLedgerExists: fs.existsSync(dealsFile(d)), skillPaths, liveApis, nhtsaReachable };
+    emit(f, info, () => console.log(`Car-Ops Doctor (v2.3.1) | ${info.os} | Node ${info.node} | NHTSA: ${nhtsaReachable}\nLive APIs: Marketcheck=${liveApis.marketcheck ? "SET" : "unset"}, Auto.dev=${liveApis.autoDev ? "SET" : "unset"}\n` + skillPaths.map((s) => `  [${s.installed ? "OK" : "--"}] ${s.agent}: ${s.path}`).join("\n")));
   },
   init(_, f) { const r = initWorkspace(resolveDataDir(f.dir), { force: Boolean(f.force) }); emit(f, r, () => console.log(`Ready: ${r.dataDir} (+${r.created.length}, =${r.skipped.length})`)); },
   state(pos, f) { const r = getStateRule(pos[0] || f.state) || die("Usage: state <ST>"); emit(f, r, () => console.log(`${r.name} (${r.code}): Tax ${r.baseTaxPct}% | Doc Cap ${r.docFeeCap ?? "UNCAPPED"} | TradeCredit ${r.tradeTaxCredit} | Reg ${money(r.estTitleReg)} | Rust ${r.rustBelt}\n${r.notes}`)); },
@@ -393,18 +421,12 @@ const COMMANDS = {
       const minYr = num(f["min-year"], t.min_year || prof?.criteria?.min_year || 2012);
       const r = await scanLiveInventoryApi({ make: t.make, model: t.model, zip, radius, minYear: minYr, maxYear: num(t.max_year, new Date().getFullYear()), maxPrice: capPrice, maxMileage: maxMiles, limit: num(f.limit, 15), craigslistRegion: clRegion, env });
       const enriched = (r.items || []).map((it) => {
-        const asking = num(it.asking ?? it.price);
-        const otd = asking ? Math.round(profOtd(prof, asking, { ...(it.seller_type === "private" && { docFee: 0 }) }).otdTotal) : 0;
-        const mkt = estimateFairMarket({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage, sellerType: it.seller_type || "dealer", trim: it.trim, trackedRows: tracked });
-        const mi = checkModelIntelligence({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage });
-        const own = estimateOwnershipCosts(profOwn(prof, { make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage, price: asking, trim: it.trim, title: it.title || "clean", modelIntel: mi }));
-        const crit = mi.pitfalls.find((p) => p.severity === "critical");
-        const sc = asking ? calculateDealScore({ make: it.make || t.make, model: it.model || t.model, trim: it.trim, state: prof?.buyer?.state || "", asking, market: mkt.fairMarket, mileage: it.mileage, year: it.year, title: it.title || "clean", reliability: mi.recommendedReliabilityRating, ownership: own, modelIntel: mi, historyUnverified: true, fees: it.seller_type === "private" ? 4.8 : 3, rustRisk: isRustBeltLocation(it.location) ? 2 : 4, dom: it.dom || 14, missingVin: !it.vin }) : null;
-        return { ...it, asking, otd, fairMarket: mkt.fairMarket, reliability: mi.recommendedReliabilityRating, ownership: own, hasCriticalPitfall: Boolean(crit), warning: crit?.issue || "", grade: sc?.grade || "", score: sc?.score ?? "" };
+        const ev = evaluateLead(it, { prof, tracked, fallbackMake: t.make, fallbackModel: t.model, historyUnverified: true, defaultDom: 14 });
+        return { ...it, asking: ev.asking, otd: ev.otdEst ? Math.round(ev.otdEst.otdTotal) : 0, fairMarket: ev.mkt?.fairMarket || 0, reliability: ev.mi?.recommendedReliabilityRating ?? 3.5, ownership: ev.own, hasCriticalPitfall: Boolean(ev.crit), warning: ev.crit?.issue || "", grade: ev.sc?.grade || "", score: ev.sc?.score ?? "" };
       });
       const qualifying = filterQualifyingLeads(enriched, { maxOtd, maxMileage: maxMiles, minYear: minYr, allowRisky: Boolean(f["include-risky"]), allowOverBudget: Boolean(f["allow-over-budget"]) }).sort((a, b) => num(b.score, -1) - num(a.score, -1));
       res.push({ target: `${t.make} ${t.model}`, provider: r.provider || "live", ok: r.ok, error: r.error, filteredOut: enriched.length - qualifying.length, items: qualifying });
-      if (f.save && r.ok) qualifying.forEach((it) => addOrUpsertDeal(d, { ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.notes || it.warning || "" }));
+      if (f.save && r.ok && qualifying.length) upsertDealsBatch(d, qualifying.map((it) => ({ ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.notes || it.warning || "" })));
     }
     emit(f, res, () => {
       res.forEach((r) => {
@@ -427,14 +449,8 @@ const COMMANDS = {
     const minGradeIdx = f["min-grade"] ? GRADES.indexOf(String(f["min-grade"]).toUpperCase()) : -1;
 
     const allParsed = parseAlertEmailOrBatch(raw).map((ex) => {
-      const mkt = estimateFairMarket({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage, title: ex.title, sellerType: ex.seller_type || "dealer", trim: ex.trim, trackedRows: tracked });
-      const mi = checkModelIntelligence({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage });
-      const own = estimateOwnershipCosts(profOwn(prof, { make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage, price: ex.asking, trim: ex.trim, title: ex.title, modelIntel: mi }));
-      const crit = mi.pitfalls.find((p) => p.severity === "critical");
-      const rustBelt = isRustBeltLocation(ex.location);
-      const otdEst = ex.asking ? profOtd(prof, ex.asking, { ...(ex.seller_type === "private" && { docFee: 0 }) }) : null;
-      const sc = ex.asking ? calculateDealScore({ make: ex.make, model: ex.model, trim: ex.trim, state: prof?.buyer?.state || "", asking: ex.asking, market: mkt.fairMarket, mileage: ex.mileage, year: ex.year, title: ex.title, accidents: ex.accidents || 0, owners: ex.owners || 1, reliability: mi.recommendedReliabilityRating, ownership: own, modelIntel: mi, historyUnverified: !ex.owners && !ex.accidents, rustRisk: rustBelt ? 2 : 4, dom: ex.dom || 20, missingVin: !ex.vin }) : null;
-      return { ...ex, market: mkt.fairMarket, marketSource: mkt.source, otd: otdEst ? Math.round(otdEst.otdTotal) : "", grade: sc?.grade || "", score: sc?.score ?? "", reliability: mi.recommendedReliabilityRating, ownership: own, hasCriticalPitfall: Boolean(crit), rustBelt };
+      const ev = evaluateLead(ex, { prof, tracked, historyUnverified: !ex.owners && !ex.accidents });
+      return { ...ex, market: ev.mkt?.fairMarket || 0, marketSource: ev.mkt?.source || "", otd: ev.otdEst ? Math.round(ev.otdEst.otdTotal) : "", grade: ev.sc?.grade || "", score: ev.sc?.score ?? "", reliability: ev.mi?.recommendedReliabilityRating ?? 3.5, ownership: ev.own, hasCriticalPitfall: Boolean(ev.crit), rustBelt: ev.rustBelt };
     });
     const leads = filterQualifyingLeads(allParsed, { maxOtd: maxPrice ? 0 : maxOtd, maxMileage: maxMiles, minYear, allowRisky: Boolean(f["include-risky"]), allowOverBudget: Boolean(f["allow-over-budget"]) }).filter((x) => {
       if (maxPrice && x.asking && x.asking > maxPrice) return false;
@@ -442,7 +458,7 @@ const COMMANDS = {
       return true;
     }).sort((a, b) => num(b.score, -1) - num(a.score, -1));
 
-    const saved = f.save ? leads.map((l) => addOrUpsertDeal(d, { ...l, status: "discovered", notes: [l.redFlags?.length && `Flags: ${l.redFlags.map((x) => x.label).join(", ")}`, l.rustBelt && "Rust-belt", `Est mkt (${l.marketSource})`].filter(Boolean).join(" | ") })) : [];
+    const saved = f.save ? upsertDealsBatch(d, leads.map((l) => ({ ...l, status: "discovered", notes: [l.redFlags?.length && `Flags: ${l.redFlags.map((x) => x.label).join(", ")}`, l.rustBelt && "Rust-belt", `Est mkt (${l.marketSource})`].filter(Boolean).join(" | ") }))) : [];
     emit(f, { totalParsed: leads.length, savedCount: saved.length, leads }, () => {
       console.log(`=== Alert Batch Ingest: ${leads.length} qualifying lead(s)${f.save ? ` (${saved.length} saved)` : ""} ===`);
       if (leads.length) console.log(renderTable(["Gr", "Scr", "Vehicle", "Ask", "Est Mkt", "Est OTD", "Miles", "Flags"], leads.map((l) => [l.grade || "-", l.score || "-", `${l.year} ${l.make} ${l.model} ${l.trim}`.trim().slice(0, 26), money(l.asking), money(l.market), money(l.otd), l.mileage || "-", l.redFlags?.map((x) => x.label).join("; ").slice(0, 24) || "-"])));
@@ -459,13 +475,9 @@ const COMMANDS = {
       vinAudit = await auditVin(ex.vin, { offline: Boolean(f.offline), mileage: ex.mileage || 0 });
       if (vinAudit.decoded) { fraudFlags = detectTrimAndSpecFraud(ex, vinAudit.decoded); ex.year ||= Number(vinAudit.decoded.year) || null; ex.make ||= vinAudit.decoded.make; ex.model ||= vinAudit.decoded.model; ex.trim ||= vinAudit.decoded.trim; }
     }
-    const modelIntel = ex.make && ex.model ? checkModelIntelligence({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage || 0, engine: vinAudit?.decoded?.engine || "" }) : null;
-    const marketEst = ex.make && ex.model ? estimateFairMarket({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage, title: ex.title, sellerType: ex.seller_type || "dealer", trim: ex.trim, trackedRows: rows() }) : null;
-    const ownershipEst = ex.make && ex.model ? estimateOwnershipCosts(profOwn(prof, { make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage, price: ex.asking, trim: ex.trim, state: f.state || prof?.buyer?.state || "", title: ex.title, modelIntel })) : null;
-    const rustBelt = isRustBeltLocation(ex.location);
-    const otdEst = ex.asking ? profOtd(prof, ex.asking, { state: f.state || prof?.buyer?.state || "", ...(ex.seller_type === "private" && { docFee: 0 }) }) : null;
+    const ev = evaluateLead(ex, { prof, tracked: rows(), state: f.state || "", marketOverride: num(f.market), recalls: vinAudit?.recalls?.length || 0, engine: vinAudit?.decoded?.engine || "" });
+    const { mi: modelIntel, mkt: marketEst, own: ownershipEst, rustBelt, otdEst, sc: autoScore } = ev;
     const adjustedTrueCost = Math.round((otdEst?.otdTotal || 0) + (modelIntel?.deferredMaintenance?.totalExposure || 0));
-    const autoScore = ex.asking && marketEst ? calculateDealScore({ make: ex.make, model: ex.model, trim: ex.trim, state: f.state || prof?.buyer?.state || "", asking: ex.asking, market: num(f.market, marketEst.fairMarket), mileage: ex.mileage, year: ex.year, title: ex.title, accidents: ex.accidents || 0, owners: ex.owners || 1, recalls: vinAudit?.recalls?.length || 0, reliability: modelIntel?.recommendedReliabilityRating ?? 3.5, ownership: ownershipEst, modelIntel, rustRisk: rustBelt ? 2 : 4, dom: ex.dom || 20, missingVin: !ex.vin }) : null;
     const saved = f.save ? addOrUpsertDeal(d, { ...ex, market: num(f.market, marketEst?.fairMarket || ""), otd: otdEst ? Math.round(otdEst.otdTotal) : "", grade: autoScore?.grade || "", score: autoScore?.score ?? "", status: "discovered", notes: [fraudFlags.length && `SPEC FRAUD: ${fraudFlags.join("; ")}`, ex.redFlags.length && `Flags: ${ex.redFlags.map((x) => x.label).join(", ")}`, rustBelt && "Rust-belt"].filter(Boolean).join(" | ") }) : null;
     const payload = { extracted: ex, usedJsonLd: Boolean(meta?.usedJsonLd), soldDetected: Boolean(meta?.sold), vinAudit, fraudFlags, modelIntel, marketEst, ownershipEst, autoScore, rustBelt, otdEst, adjustedTrueCost, saved };
     emit(f, payload, () => console.log([
@@ -479,16 +491,17 @@ const COMMANDS = {
     ].filter(Boolean).join("\n")));
   },
   async watch(_, f) {
-    const { d, rows } = ctx(f), rep = [];
-    for (const r of rows().filter((x) => x.url && !CLOSED.has(x.status))) {
-      const c = await fetchListingUrl(r.url, 9000), oldP = num(r.asking), liveP = c.extracted?.asking || null;
+    const { d, rows } = ctx(f), targets = rows().filter((x) => x.url && !CLOSED.has(x.status));
+    const checked = await mapLimit(targets, 4, async (r) => ({ r, c: await fetchListingUrl(r.url, 9000) }));
+    const rep = checked.map(({ r, c }) => {
+      const oldP = num(r.asking), liveP = c.extracted?.asking || null;
       let state = "ok", note = "Unchanged";
       if (c.blocked) { state = "bot_gated"; note = "Anti-bot gate"; }
       else if (c.sold) { state = "sold"; note = "Sold/removed"; if (f.apply) updateDeal(d, r.id, { status: "sold" }); }
       else if (!c.ok) { state = "unreachable"; note = c.error || `HTTP ${c.status}`; }
       else if (liveP && oldP && liveP !== oldP) { state = liveP < oldP ? "price_drop" : "price_increase"; note = `${money(oldP)}->${money(liveP)}`; if (f.apply) recordPriceDrop(d, r.id, liveP, "watch"); }
-      rep.push({ id: r.id, vehicle: `${r.year} ${r.make} ${r.model}`.trim(), state, note });
-    }
+      return { id: r.id, vehicle: `${r.year} ${r.make} ${r.model}`.trim(), state, note };
+    });
     emit(f, rep, () => console.log(rep.length ? renderTable(["ID", "Vehicle", "State", "Details"], rep.map((x) => [x.id, x.vehicle, x.state.toUpperCase(), x.note])) : "No active URLs."));
   },
   otd(_, f) { const r = calculateOtd({ state: ctx(f).prof?.buyer?.state || "", ...camelFlags(f) }); emit(f, r, () => console.log(`OTD: ${money2(r.otdTotal)} (Sale ${money2(r.price)}, Doc ${money2(r.docFee)}, Tax ${money2(r.salesTax)}, Reg ${money2(r.titleReg)})${r.monthlyPayment ? ` | ${money2(r.monthlyPayment)}/mo` : ""}`)); },

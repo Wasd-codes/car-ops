@@ -2,6 +2,12 @@
 
 All notable versions of **Car-Ops** are documented in this file.
 
+## [2.3.1] — Runtime Performance & Code Optimization Pass
+- **Merged & Pre-Indexed Model Catalog (`market-engine.mjs`)**: Combined duplicated `BASE_MSRP` and `MPG_TABLE` into a single `MODEL_SPECS` map with O(1) exact `Map` + pre-sorted fallback lookup (zero per-call sorting/regex allocations), cutting `market-engine.mjs` by nearly 50%.
+- **Pre-Compiled Hot-Path Regexes**: Eliminated per-call `new RegExp()` compilation inside `isRustBeltLocation()` (`state-rules.mjs`, single compiled regex), `extractListingText()` (`ingest.mjs`), and `parseCraigslistDetailHtml()` / `parseISeeCarsHtml()` (`market-engine.mjs`).
+- **Batch Atomic TSV Writes & Unified Evaluator (`car-ops.mjs`)**: Added `upsertDealsBatch()` so `scan-live --save` and `ingest-alerts --save` perform **1 disk read + 1 atomic write** with O(1) VIN/URL dedup maps instead of N reads/writes; optimized `readTsv()` from O(R×H²) to O(R×H); unified lead evaluation across `scan-live`, `ingest-alerts`, and `ingest`.
+- **Bounded-Concurrency Async Execution**: Parallelized `watch` URL checks and Craigslist detail enrichment with shared `mapLimit(..., 4)` plus race-free promise-queue throttling for iSeeCars.
+
 ## [2.3.0] — Realistic Deal Grading, Ownership Cost Engine, Multi-Metro Craigslist & Expanded Reliability DB
 - **Per-Vehicle Ownership Cost Engine (`estimateOwnershipCosts`)**: Estimates annual **maintenance** (brand tier × age/mileage wear + known high/critical pitfall reserve + immediate deferred maintenance), **insurance** (state factor × driver age bracket × driving record × full/liability/auto coverage × luxury/sport/EV/rebuilt multipliers + 35% Kia/Hyundai theft surcharge), and **fuel** (model MPG + premium 91/93 octane surcharge).
 - **Realistic Deal Rubric Overhaul**:

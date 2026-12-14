@@ -1,6 +1,6 @@
 {
   "name": "car-ops",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Local-first used car deal search engine, VIN auditor, dealer quote & payment-packing forensics, and buying command center skill for Claude Code and Gemini CLI (macOS & Windows).",
   "type": "module",
   "private": true,
