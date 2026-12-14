@@ -25,11 +25,14 @@ import {
   renderCliDashboard,
   generateHtmlDashboard,
   estimateFairMarket,
+  estimateOwnershipCosts,
   parseAlertEmailOrBatch,
   scanLiveInventoryApi,
   filterQualifyingLeads,
   parseISeeCarsHtml,
   parseCraigslistSapiJson,
+  parseCraigslistDetailHtml,
+  expandCraigslistRegions,
   loadEnvFile,
   initWorkspace,
   addOrUpsertDeal,
@@ -437,4 +440,73 @@ Content-Transfer-Encoding: quoted-printable
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Realistic grading calibration: absolute mileage caps, old luxury depreciation & maintenance/insurance impact", () => {
+  // 1. Old luxury cars must not get absurdly inflated fair-market values
+  const ls460Mkt = estimateFairMarket({ make: "Lexus", model: "LS 460", year: 2007, mileage: 146000, sellerType: "dealer" });
+  const gx470Mkt = estimateFairMarket({ make: "Lexus", model: "GX 470", year: 2004, mileage: 198000, sellerType: "dealer" });
+  assert.ok(ls460Mkt.fairMarket <= 12500, `Expected 2007 LS 460 <= $12.5k, got $${ls460Mkt.fairMarket}`);
+  assert.ok(gx470Mkt.fairMarket <= 12500, `Expected 2004 GX 470 <= $12.5k, got $${gx470Mkt.fairMarket}`);
+
+  // 2. Ownership cost engine differentiates economy vs V8 luxury vs Kia/Hyundai theft surcharge
+  const mazdaOwn = estimateOwnershipCosts({ make: "Mazda", model: "Mazda3", year: 2016, mileage: 85000, price: 8500, state: "VA" });
+  const lsOwn = estimateOwnershipCosts({ make: "Lexus", model: "LS 460", year: 2007, mileage: 146000, price: 8500, state: "VA" });
+  const kiaOwn = estimateOwnershipCosts({ make: "Kia", model: "Optima", year: 2016, mileage: 85000, price: 8500, state: "VA" });
+  assert.ok(lsOwn.maintYr > mazdaOwn.maintYr * 2, "2007 LS 460 maint should be >2x 2016 Mazda3");
+  assert.ok(lsOwn.fuelYr > mazdaOwn.fuelYr * 1.5, "V8 premium fuel should cost >1.5x compact");
+  assert.equal(kiaOwn.theftSurcharge, true);
+  assert.ok(kiaOwn.insuranceFullYr > mazdaOwn.insuranceFullYr * 1.25, "2016 Kia should carry theft insurance surcharge");
+
+  // 3. 198k-mile car can NEVER score an A (even with a 50% discount, hard-capped <= 72 B-) and mileage dim is penalized
+  const highMileScore = calculateDealScore({
+    make: "Lexus", model: "GX 470", year: 2004, mileage: 198000, asking: 4500, market: gx470Mkt.fairMarket,
+    reliability: 4.7, records: 5, fees: 5, fit: 5, rustRisk: 5, dom: 60, state: "VA",
+  });
+  assert.ok(highMileScore.score <= 72, `198k-mile car should be capped <= 72, got ${highMileScore.score}`);
+  assert.ok(highMileScore.dimensions.find((d) => d.key === "mileageForAge").rating <= 1.5);
+  assert.ok(highMileScore.penalties.some((p) => /180k/i.test(p)));
+
+  // 4. Clean lower-mileage economy bargain outscores high-mileage V8 luxury car at same asking price
+  const mazdaScore = calculateDealScore({
+    make: "Mazda", model: "Mazda3", year: 2016, mileage: 85000, asking: 8200, market: 9600,
+    reliability: 4.5, state: "VA", historyUnverified: true,
+  });
+  assert.ok(mazdaScore.score <= 84, "Unverified listing should be soft-capped at 84 (A-)");
+  assert.ok(mazdaScore.score > highMileScore.score, "Clean 85k-mi Mazda3 should outscore 198k-mi GX 470");
+});
+
+test("Multi-metro Craigslist fan-out, detail-page odometer/VIN parser, driver-profile insurance & expanded 23-make DB", () => {
+  // 1. Multi-metro expansion scales with search radius
+  const r250 = expandCraigslistRegions("richmond", 250);
+  assert.equal(r250[0], "richmond");
+  assert.ok(r250.includes("washingtondc") && r250.includes("norfolk") && r250.length === 6);
+  const r40 = expandCraigslistRegions("richmond", 40);
+  assert.deepEqual(r40, ["richmond"]);
+
+  // 2. Craigslist detail page parser extracts odometer, title status & VIN
+  const clDetailHtml = `<p class="attrgroup"><span class="attr important">odometer: <b>114,200</b></span><span>title status: <b>rebuilt</b></span><span>VIN: <b>JTHBE1BL4D5012345</b></span><span>transmission: <b>automatic</b></span></p>`;
+  const parsedDetail = parseCraigslistDetailHtml(clDetailHtml);
+  assert.equal(parsedDetail.mileage, 114200);
+  assert.equal(parsedDetail.title, "rebuilt");
+  assert.equal(parsedDetail.vin, "JTHBE1BL4D5012345");
+  assert.equal(parsedDetail.transmission, "automatic");
+
+  // 3. Driver-profile insurance tuning (under_25 + minor_ticket vs 35_60 clean + liability mode)
+  const youngRisk = estimateOwnershipCosts({ make: "Lexus", model: "GS 350", trim: "F Sport", year: 2013, mileage: 115000, price: 9500, state: "VA", driverAge: "under_25", drivingRecord: "minor_ticket", coverage: "full" });
+  const matureClean = estimateOwnershipCosts({ make: "Lexus", model: "GS 350", trim: "F Sport", year: 2013, mileage: 115000, price: 9500, state: "VA", driverAge: "35_60", drivingRecord: "clean", coverage: "full" });
+  const liabOnly = estimateOwnershipCosts({ make: "Lexus", model: "GS 350", trim: "F Sport", year: 2013, mileage: 115000, price: 5800, state: "VA", driverAge: "35_60", drivingRecord: "clean", coverage: "auto" });
+  assert.ok(youngRisk.insuranceFullYr > matureClean.insuranceFullYr * 1.8);
+  assert.equal(liabOnly.activeCoverage, "liability");
+  assert.equal(liabOnly.insuranceYr, liabOnly.insuranceLiabilityYr);
+
+  // 4. Expanded reliability DB coverage (Infiniti, Scion, Buick, Jeep, Genesis, Volvo)
+  const qx60 = checkModelIntelligence({ make: "Infiniti", model: "QX60", year: 2016, mileage: 95000 });
+  assert.ok(qx60.pitfalls.some((p) => p.severity === "critical" && /CVT/i.test(p.issue)));
+  const q50 = checkModelIntelligence({ make: "Infiniti", model: "Q50", year: 2015, mileage: 88000 });
+  assert.ok(q50.sweetSpots.length >= 1 && q50.recommendedReliabilityRating >= 4.0);
+  const scion = checkModelIntelligence({ make: "Scion", model: "tC", year: 2014, mileage: 92000 });
+  assert.ok(scion.known && scion.recommendedReliabilityRating >= 4.5);
+  const patriot = checkModelIntelligence({ make: "Jeep", model: "Patriot", year: 2014, mileage: 85000 });
+  assert.ok(patriot.pitfalls.some((p) => p.severity === "critical"));
 });

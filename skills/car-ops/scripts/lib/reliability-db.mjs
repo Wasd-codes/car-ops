@@ -83,9 +83,22 @@ const DB = {
   },
   lexus: {
     base: 4.9, timing: "chain",
-    p: [["gx,gx 460", 2010, 2022, "low", 1400, "4.6L V8 valley plate coolant leak", "Check bellhousing for pink crust."]],
-    s: [["es,es 350,es350,es 300h", 2015, 2023, "Top luxury arbitrage: 87 octane, Toyota upkeep."], ["rx,rx 350,rx350", 2016, 2022, "2GR-FKS V6 benchmark."]],
-    alt: { "es 350": ["Toyota Avalon", "Acura TLX"], "rx 350": ["Toyota Highlander", "Acura MDX"] },
+    p: [
+      ["gx,gx 460", 2010, 2022, "low", 1400, "4.6L V8 valley plate coolant leak", "Check bellhousing for pink crust."],
+      ["is 250,is250", 2006, 2015, "medium", 1400, "2.5L 4GR-FSE direct-injection-only intake valve carbon buildup", "Step up to IS 350 / GS 350 (dual port+direct injection avoids this completely!)."],
+      ["gs 350,gs350,is 350,is350", 2007, 2016, "low", 700, "Water pump seepage (~100-130k mi) & staggered F Sport front inner tire wear", "Check coolant pink crust & front LCA bushings; 2GR-FSE V6 is a 250k+ mile legend."],
+      ["ls 460,ls460", 2007, 2012, "high", 3200, "Early LS 460 ABS brake actuator ($2.5k-$3.8k), 8 front control arms ($1.5k-$2.5k) & valley plate coolant leak", "Require proof of ABS actuator & control arm service (and avoid air suspension); 2013+ LS 460 or 2004-2006 LS 430 avoid most of this!"],
+      ["ls 400,ls400,ls 430,ls430", 1995, 2006, "low", 1200, "UZ-FE V8 rubber timing belt/water pump (every 90k mi / 9 yrs); pre-98 LS400 ECU capacitors & PS pump leak", "Deduct ~$1,200 if no timing belt receipt; otherwise one of the most bulletproof V8 sedans ever built."],
+    ],
+    s: [
+      ["ls 430,ls430", 2004, 2006, "Peak Lexus V8 flagship reliability (3UZ-FE + 6AT); vastly lower repair costs than early 2007-2012 LS 460."],
+      ["ls 460,ls460", 2013, 2017, "Refreshed LS 460 fixed early ABS actuator & control arm weak spots (F Sport adds Brembos & sport-tuned air/chassis)."],
+      ["gs 350,gs350", 2013, 2020, "4th-gen GS 350 (especially F Sport!) combines bulletproof 306hp 2GR-FSE V6 with BMW 5-Series handling."],
+      ["is 350,is350,is 300", 2008, 2020, "Dual-injected 3.5L V6 (zero carbon buildup) + RWD/AWD chassis; F Sport adds adaptive suspension."],
+      ["es,es 350,es350,es 300h", 2015, 2023, "Top luxury arbitrage: 87 octane, Toyota upkeep."],
+      ["rx,rx 350,rx350", 2016, 2022, "2GR-FKS V6 benchmark."],
+    ],
+    alt: { "gs 350": ["Lexus IS 350", "Infiniti Q50 3.7 (2014-2015 VQ37)", "Acura TLX"], "is 350": ["Lexus GS 350 (more room, often same used price!)", "Infiniti G37 / Q50 3.7", "Lexus IS 300 AWD (same 3.5L V6)"], "es 350": ["Toyota Avalon", "Acura TLX"], "rx 350": ["Toyota Highlander", "Acura MDX"] },
   },
   acura: {
     base: 4.3, timing: "chain_i4_belt_v6",
@@ -120,6 +133,92 @@ const DB = {
     p: [["model 3,model y", 2018, 2023, "low", 900, "Upper control arms & EV insurance rates", "Check Service Mode Battery Health & insurance."]],
     s: [["model 3,model y", 2021, 2024, "Heat pump + LFP RWD ultra-low TCO."]],
     alt: { "model 3": ["Chevy Bolt EUV", "Hyundai Ioniq 6"], "model y": ["Hyundai Ioniq 5", "Kia EV6"] },
+  },
+  infiniti: {
+    base: 3.9, timing: "chain",
+    p: [
+      ["qx60,jx35", 2013, 2020, "critical", 4800, "Jatco CVT premature failure", "Hard pass on 13-20 QX60; 2022+ switched to 9AT."],
+      ["q50,q60", 2016, 2018, "high", 4500, "Early VR30 3.0t turbo seals & serpentine belt/porous block", "Prefer 2014-2015 Q50 3.7L NA (bulletproof VQ37) or 2019+ 3.0t."],
+      ["g37,q50", 2008, 2011, "medium", 1400, "Pre-2012 VQ37 paper gallery gasket oil-pressure leak", "2012-2015 VQ37 upgraded to metal gaskets."],
+    ],
+    s: [
+      ["g37", 2012, 2013, "Upgraded metal gallery gaskets + bulletproof 328hp VQ37VHR + 7AT; top RWD/AWD sports-sedan value under $12k."],
+      ["q50", 2014, 2015, "3.7L NA VQ37 + 7AT — Lexus IS 350 / GS 350 speed for thousands less."],
+    ],
+    alt: { g37: ["Lexus IS 350", "Lexus GS 350", "Infiniti Q50 3.7"], q50: ["Lexus GS 350", "Lexus IS 350", "Acura TLX"] },
+  },
+  scion: {
+    base: 4.6, timing: "chain",
+    p: [
+      ["tc,xb", 2007, 2010, "high", 2600, "Toyota 2AZ-FE 2.4L oil consumption", "Check oil consumption history; 2011+ 2AR-FE tC fixed it."],
+    ],
+    s: [
+      ["tc", 2011, 2016, "2.5L Toyota 2AR-FE (Camry engine) + hatch utility without Toyota badge tax."],
+      ["im,ia,xd", 2012, 2016, "Rebadged Toyota Corolla iM / Mazda2 iA — bulletproof sub-$10k commuters."],
+    ],
+    alt: { tc: ["Mazda3 Hatch", "Honda Civic", "Toyota Corolla"], xb: ["Honda Fit", "Toyota Matrix", "Pontiac Vibe"] },
+  },
+  buick: {
+    base: 3.8, timing: "chain",
+    p: [
+      ["lacrosse,regal,verano,encore", 2010, 2015, "high", 2600, "GM 2.4L Ecotec oil burn & timing chain stretch (or 1.4T coolant/turbo leaks)", "Stick to 3.6L V6 (2012+) or legendary 3.8L 3800 V6 models."],
+    ],
+    s: [
+      ["lesabre,lucerne,park avenue,lacrosse", 2000, 2009, "3800 Series II/III V6 (check plastic intake/coolant elbows) — senior-owned comfort sleepers under $7k."],
+      ["lacrosse", 2012, 2016, "3.6L V6 highway cruiser with low depreciation hype tax."],
+    ],
+    alt: { lacrosse: ["Toyota Avalon", "Lexus ES 350", "Ford Fusion Hybrid"], lesabre: ["Toyota Avalon", "Lexus ES 330/350"] },
+  },
+  jeep: {
+    base: 3.0, timing: "chain",
+    p: [
+      ["patriot,compass", 2007, 2016, "critical", 4200, "Jatco CVT failure + electrical TIPM issues", "Avoid CVT Patriot/Compass entirely."],
+      ["cherokee", 2014, 2018, "high", 3600, "ZF 9-speed harsh shifting & 2.4L Tigershark oil burn", "Prefer Mazda CX-5, Honda CR-V, or Subaru Forester."],
+      ["wrangler,grand cherokee", 2012, 2019, "medium", 1800, "3.6L Pentastar oil filter housing leak & rocker arm tick", "Listen for top-end tick at idle; check valley oil."],
+    ],
+    s: [["wrangler", 2013, 2017, "JK 3.6L + 5AT holds value strongly; inspect frame rust."]],
+    alt: { "grand cherokee": ["Toyota 4Runner", "Lexus GX 460", "Honda Passport"], cherokee: ["Mazda CX-5", "Subaru Outback", "Honda CR-V"] },
+  },
+  genesis: {
+    base: 4.1, timing: "chain",
+    p: [["g70,g80", 2017, 2020, "low", 900, "3.3T oil feed pipe recall & fast initial depreciation", "Verify recall completion; depreciated CPO/used units are strong luxury value."]],
+    s: [["g70,g80", 2017, 2022, "3.8L NA V6 or 3.3T twin-turbo luxury-sport value vs BMW/Mercedes."]],
+    alt: { g70: ["Lexus IS 350", "BMW 330i", "Infiniti Q50"], g80: ["Lexus GS 350", "Lexus ES 350"] },
+  },
+  volvo: {
+    base: 3.6, timing: "belt",
+    p: [
+      ["s60,xc60,xc70", 2014, 2016, "high", 3800, "Drive-E 4-cyl & 5-cyl piston ring oil consumption", "Verify oil consumption test or step up to 2017+ / 3.2L NA."],
+      ["xc90", 2016, 2017, "high", 3200, "Early SPA supercharger/turbo & infotainment glitches", "Prefer 2018+ XC90 or Lexus RX 350."],
+    ],
+    s: [["s60,xc60", 2017, 2021, "Fixed piston rings + top-tier crash safety & seats."]],
+    alt: { xc60: ["Lexus RX 350", "Mazda CX-5 Signature", "Acura RDX"], s60: ["Lexus ES 350", "Lexus GS 350"] },
+  },
+  gmc: {
+    base: 3.4, timing: "chain",
+    p: [
+      ["terrain,acadia", 2010, 2017, "high", 2800, "2.4L Ecotec oil burn & early 3.6L timing chains", "Avoid 10-17 2.4L Terrain."],
+      ["sierra,canyon", 2015, 2019, "high", 3600, "GM 8L45/8L90 shudder & AFM lifters", "Test 35-55 mph; check ATF flush."],
+    ],
+    s: [["sierra", 2014, 2018, "5.3L + 6L80 6AT (avoid 8AT) with AFM service history."]],
+    alt: { terrain: ["Mazda CX-5", "Honda CR-V"], sierra: ["Ford F-150 5.0", "Toyota Tundra"] },
+  },
+  dodge: {
+    base: 3.1, timing: "chain",
+    p: [
+      ["dart,journey,caliber", 2011, 2020, "critical", 3500, "Chronic transmission, electrical & cooling failures", "Hard pass — superior options at every price."],
+      ["charger,challenger,durango", 2012, 2021, "medium", 2200, "5.7L Hemi lifter tick / 3.6L oil cooler leak + high theft/insurance rates", "Quote VIN insurance first; inspect idle tick."],
+    ],
+    s: [["charger,challenger", 2015, 2022, "ZF 8-speed auto is tough; inspect hard-driven wear."]],
+    alt: { charger: ["Lexus GS 350", "Infiniti Q50 3.7", "Toyota Avalon"] },
+  },
+  cadillac: {
+    base: 3.3, timing: "chain",
+    p: [
+      ["cts,ats,srx", 2010, 2016, "medium", 1800, "CUE touchscreen delamination & early 3.6L timing chain/2.0T pistons", "Verify CUE screen replacement & oil-change intervals."],
+    ],
+    s: [["cts,ats", 2016, 2019, "Sharp Alpha-chassis handling at steep luxury depreciation."]],
+    alt: { cts: ["Lexus GS 350", "Infiniti Q50 3.7", "Genesis G80"] },
   },
 };
 

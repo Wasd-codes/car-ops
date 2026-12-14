@@ -25,6 +25,9 @@ ownership:
   miles_per_year: 12000
   gas_price_per_gal: 3.35
   years_to_own: 5
+  driver_age_bracket: "25_35" # under_25 | 25_35 | 35_60 | 60_plus
+  driving_record: "clean"     # clean | minor_ticket | accident_dui
+  insurance_coverage: "full"  # full | liability | auto (liability under $6.5k)
   est_insurance_per_year: 1550
   est_maint_per_year: 850
 

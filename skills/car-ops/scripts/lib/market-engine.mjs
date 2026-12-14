@@ -7,25 +7,58 @@ import fs from "node:fs";
 import path from "node:path";
 import { num } from "./state-rules.mjs";
 import { extractListingText } from "./ingest.mjs";
+import { checkModelIntelligence } from "./reliability-db.mjs";
 
 // Curated base MSRP anchors & brand depreciation retention curves (1.0 = average, >1.0 = slower depreciation)
 const RETENTION = {
-  toyota: 1.14, lexus: 1.12, honda: 1.10, subaru: 1.08, mazda: 1.03, acura: 1.02, porsche: 1.15,
-  ford: 0.96, chevrolet: 0.94, hyundai: 0.92, kia: 0.92, volkswagen: 0.91, nissan: 0.87,
-  bmw: 0.85, "mercedes-benz": 0.84, audi: 0.85, tesla: 0.88, volvo: 0.86, jeep: 1.02, ram: 0.99,
+  toyota: 1.14, lexus: 1.10, honda: 1.10, scion: 1.09, subaru: 1.07, mazda: 1.03, acura: 1.01, porsche: 1.16,
+  ford: 0.95, chevrolet: 0.93, gmc: 0.96, buick: 0.90, cadillac: 0.86, dodge: 0.90, hyundai: 0.91, kia: 0.91,
+  genesis: 0.92, volkswagen: 0.90, nissan: 0.86, infiniti: 0.86, bmw: 0.84, "mercedes-benz": 0.83, audi: 0.84,
+  tesla: 0.87, volvo: 0.85, jeep: 1.02, ram: 0.98,
 };
+
+const LUXURY_MAKES = new Set(["lexus", "acura", "bmw", "mercedes-benz", "audi", "porsche", "volvo", "infiniti", "cadillac", "lincoln", "genesis", "land rover", "jaguar"]);
+const EURO_MAKES = new Set(["bmw", "mercedes-benz", "audi", "porsche", "volvo", "volkswagen", "land rover", "jaguar", "mini"]);
+const ICON_BOF = /\b(gx\s*4[67]0|lx\s*[45]70|4runner|tacoma|land\s*cruiser|wrangler|fj\s*cruiser)\b/i;
+
+const MPG_TABLE = {
+  prius: [49, false], niro: [48, false], "bolt ev": [110, false], "bolt euv": [110, false], "model 3": [120, false], "model y": [115, false],
+  corolla: [34, false], civic: [33, false], fit: [35, false], mazda3: [31, false], elantra: [34, false], forte: [33, false], sentra: [32, false], jetta: [32, false], impreza: [30, false],
+  camry: [31, false], accord: [31, false], mazda6: [29, false], sonata: [30, false], optima: [28, false], altima: [30, false], legacy: [29, false], fusion: [27, false], avalon: [25, false],
+  "cr-v": [29, false], crv: [29, false], rav4: [30, false], "cx-5": [27, false], cx5: [27, false], "cx-30": [28, false], forester: [28, false], outback: [27, false], crosstrek: [29, false], rogue: [28, false], escape: [27, false], tucson: [26, false], sportage: [25, false], equinox: [26, false], tiguan: [25, false],
+  pilot: [22, false], odyssey: [22, false], highlander: [23, false], sienna: [24, false], "cx-9": [22, false], "santa fe": [23, false], ascent: [22, false],
+  tacoma: [20, false], "4runner": [17, false], frontier: [19, false], "f-150": [20, false], f150: [20, false], silverado: [19, false], maverick: [37, false],
+  "es 350": [25, false], es350: [25, false], "rx 350": [22, false], rx350: [22, false], ilx: [28, true], tlx: [24, true], mdx: [21, true],
+  "gs 350": [21, true], gs350: [21, true], "is 350": [22, true], is350: [22, true], "is 300": [22, true], is300: [22, true], "is 250": [24, true], is250: [24, true],
+  "ls 400": [19, true], ls400: [19, true], "ls 430": [19, true], ls430: [19, true], "ls 460": [18, true], ls460: [18, true],
+  "gx 470": [15, true], gx470: [15, true], "gx 460": [16, true], gx460: [16, true],
+  g37: [21, true], q50: [22, true], qx60: [22, false], tc: [26, false], xb: [24, false], xd: [29, false], im: [31, false],
+  lesabre: [23, false], lacrosse: [24, false], lucerne: [21, false], regal: [25, false],
+  wrangler: [18, false], "grand cherokee": [20, false], cherokee: [24, false], patriot: [23, false], compass: [25, false],
+  g70: [24, true], g80: [22, true], s60: [26, true], xc60: [24, true], xc90: [23, true],
+  charger: [22, false], challenger: [21, false], durango: [19, false], sierra: [19, false], terrain: [25, false], cts: [22, true],
+  golf: [30, false], gti: [27, true], "330i": [28, true], "3 series": [26, true], x3: [24, true],
+};
+
+const LOW_INS_STATES = new Set(["ME", "NH", "VT", "ID", "IA", "WI", "OH", "NC", "VA", "IN", "UT", "MA", "HI"]);
+const HIGH_INS_STATES = new Set(["FL", "LA", "MI", "NY", "NJ", "CA", "TX", "NV", "CO", "GA", "MD", "DC", "DE", "AZ"]);
 
 const BASE_MSRP = {
   civic: 26500, accord: 30500, "cr-v": 33500, crv: 33500, pilot: 42000, odyssey: 41000, fit: 19500,
   corolla: 24500, camry: 29500, rav4: 33000, prius: 30500, highlander: 42500, tacoma: 38000, "4runner": 45000, avalon: 38500, sienna: 41000,
-  mazda3: 26500, "3": 26500, mazda6: 28500, "cx-5": 32500, cx5: 32500, "cx-30": 28000, "cx-50": 34000, "cx-9": 39500,
+  mazda3: 26500, mazda6: 28500, "cx-5": 32500, cx5: 32500, "cx-30": 28000, "cx-50": 34000, "cx-9": 39500,
   outback: 33500, forester: 31500, crosstrek: 28500, impreza: 24500, legacy: 28000, ascent: 39000,
-  "es 350": 45000, es350: 45000, "rx 350": 52000, rx350: 52000, ilx: 30000, tlx: 42000, mdx: 52000,
+  "es 350": 45000, es350: 45000, "gs 350": 52000, gs350: 52000, "is 350": 45000, is350: 45000, "is 300": 41500, is300: 41500, "ls 400": 54000, ls400: 54000, "ls 430": 58000, ls430: 58000, "ls 460": 72000, ls460: 72000, "gx 470": 54000, gx470: 54000, "gx 460": 60000, gx460: 60000, "rx 350": 52000, rx350: 52000, ilx: 30000, tlx: 42000, mdx: 52000,
   altima: 28000, sentra: 22500, rogue: 31500, frontier: 35000,
   focus: 21500, fiesta: 17500, fusion: 26500, escape: 31000, "f-150": 46000, f150: 46000, maverick: 27500,
   elantra: 24000, sonata: 29000, tucson: 31500, "santa fe": 36000, forte: 22500, optima: 27500, sportage: 31000, niro: 30000,
   "bolt ev": 28500, "bolt euv": 30000, equinox: 30500, silverado: 46000,
   golf: 28000, gti: 34000, jetta: 24500, tiguan: 31500,
+  g37: 41000, q50: 44000, qx60: 49000, tc: 21500, xb: 19500, xd: 17500, im: 20500,
+  lesabre: 30000, lacrosse: 36000, lucerne: 35000, regal: 32000,
+  wrangler: 40000, "grand cherokee": 44000, cherokee: 33000, patriot: 21000, compass: 28000,
+  g70: 44000, g80: 54000, s60: 43000, xc60: 49000, xc90: 58000,
+  charger: 36000, challenger: 36000, durango: 43000, sierra: 48000, terrain: 32000, cts: 48000,
   "330i": 46500, "3 series": 46500, x3: 50000, "model 3": 42000, "model y": 48000,
 };
 
@@ -67,20 +100,41 @@ export function estimateFairMarket({
     String(r.title || "clean").toLowerCase() === "clean"
   );
 
+const findModelKey = (tbl, mod) => {
+  if (tbl[mod]) return mod;
+  const norm = mod.replace(/[^a-z0-9]/g, "");
+  return Object.keys(tbl)
+    .sort((a, b) => b.length - a.length)
+    .find((k) => {
+      const nk = k.replace(/[^a-z0-9]/g, "");
+      return norm === nk || (nk.length >= 3 && (mod.includes(k) || norm.includes(nk)));
+    });
+};
+
   // 2. Depreciation curve anchor
-  const baseKey = Object.keys(BASE_MSRP).find((k) => mod === k || mod.includes(k));
+  const baseKey = findModelKey(BASE_MSRP, mod);
   let msrp = baseKey ? BASE_MSRP[baseKey] : 31000;
   if (/touring|limited|platinum|premium|xle|xse|ex-l|signature|grand|awd/i.test(trim)) msrp *= 1.09;
   else if (/hybrid|phev|prime/i.test(`${model} ${trim}`)) msrp *= 1.07;
 
   const ret = RETENTION[mk] ?? 0.96;
-  // Year-by-year residual curve calibrated to real used-market retention (steeper yr 1-3, flatter yr 4-12)
-  let residual = 0.91 * Math.pow(0.92, Math.min(age, 4)) * Math.pow(0.935, Math.max(0, age - 4));
-  residual = Math.max(0.15, Math.min(0.94, residual * ret));
+  const isIconBof = ICON_BOF.test(mod);
+  const isLuxury = LUXURY_MAKES.has(mk);
+  // Realistic multi-stage residual curve (steeper yr 1-3, steady yr 4-10, realistic aging yr 11+)
+  let residual = 0.92 * Math.pow(0.89, Math.min(age, 3)) * Math.pow(0.905, Math.max(0, Math.min(age - 3, 7))) * Math.pow(0.91, Math.max(0, age - 10));
+  // Out-of-warranty luxury sedans/crossovers depreciate steeper after yr 8; body-on-frame icons (GX/4Runner/Tacoma) hold stronger
+  if (isIconBof && age >= 8) residual *= 1.28;
+  else if (isLuxury && age >= 8) residual *= /\bls\s*4[036]0\b/i.test(mod) ? 0.72 : 0.82;
+  const floor = isIconBof ? 0.11 : (ret >= 1.08 ? 0.085 : 0.065);
+  residual = Math.max(floor, Math.min(0.93, residual * ret));
 
-  const expectedMi = Math.max(1, age) * 12000;
-  const mileAdj = Math.max(-msrp * 0.25, Math.min(msrp * 0.14, (expectedMi - mi) * 0.085));
-  const modelEstimate = Math.max(2500, msrp * residual + mileAdj);
+  const ageValue = msrp * residual;
+  // Scale mileage adjustment proportionally to depreciated value + apply absolute high-mileage wear discount
+  const expectedMi = Math.max(1, Math.min(age, 12)) * 12000 + Math.max(0, age - 12) * 8000;
+  const relDelta = (expectedMi - mi) / 100000;
+  const relFactor = Math.max(-0.26, Math.min(0.14, relDelta * 0.22));
+  const absWearDiscount = mi > 180000 ? -0.18 : mi > 150000 ? -0.12 : mi > 120000 ? -0.06 : 0;
+  const modelEstimate = Math.max(2500, ageValue * (1 + relFactor + absWearDiscount));
 
   // Blend with pipeline comps if >=2 real peers exist (adjusting each comp for year & mileage delta)
   let fairDealer = modelEstimate;
@@ -115,6 +169,83 @@ export function estimateFairMarket({
     source,
     confidence,
     compsUsed: comps.length,
+  };
+}
+
+/**
+ * Realistic Annual Ownership Cost Estimator: Maintenance, Insurance (Full & Liability), Fuel & Deferred Maint.
+ * Feeds directly into calculateDealScore() so high-upkeep/high-insurance cars cannot masquerade as cheap deals.
+ */
+export function estimateOwnershipCosts({
+  make = "", model = "", year, mileage = 0, price = 0, trim = "", state = "", title = "clean",
+  milesPerYear = 12000, gasPrice = 3.5, driverAge = "25_35", drivingRecord = "clean", coverage = "full", modelIntel = null,
+}) {
+  const nowYr = new Date().getFullYear();
+  const yr = num(year, nowYr - 6);
+  const age = Math.max(0, nowYr - yr);
+  const mi = Math.max(0, num(mileage, age * 12000));
+  const mk = String(make).trim().toLowerCase();
+  const mod = String(model).trim().toLowerCase();
+  const txt = `${mk} ${mod} ${trim}`.toLowerCase();
+  const st = String(state || "").trim().toUpperCase();
+  const miIntel = modelIntel || checkModelIntelligence({ make, model, year: yr, mileage: mi });
+
+  // 1. Fuel & MPG
+  const mpgKey = Object.keys(MPG_TABLE).sort((a, b) => b.length - a.length).find((k) => mod === k || (k.length >= 3 && (mod.includes(k) || mod.replace(/[^a-z0-9]/g, "").includes(k.replace(/[^a-z0-9]/g, "")))));
+  const isEv = miIntel.deferredMaintenance?.isEv || /\b(ev|electric|bolt|model [3ysx]|ioniq [56])\b/.test(txt);
+  const isHybrid = miIntel.deferredMaintenance?.isHybrid || /\b(hybrid|prius|300h|niro|phev)\b/.test(txt);
+  const isV8 = /\b(v8|ls\s*4[036]0|gx\s*4[67]0|lx\s*[45]70|tundra|sequoia|mustang gt|camaro ss)\b/.test(txt);
+  let [mpg, premiumFuel] = mpgKey ? MPG_TABLE[mpgKey] : (isEv ? [110, false] : isHybrid ? [44, false] : isV8 ? [17, LUXURY_MAKES.has(mk)] : [27, EURO_MAKES.has(mk)]);
+  if (isHybrid && !mpgKey) mpg = Math.max(mpg, 42);
+  const effGas = isEv ? 1.45 : (premiumFuel ? num(gasPrice, 3.5) + 0.75 : num(gasPrice, 3.5));
+  const fuelYr = Math.round((num(milesPerYear, 12000) / Math.max(10, mpg)) * effGas);
+
+  // 2. Annual Maintenance & Repair Reserve (brand tier * mileage/age wear + known pitfall reserve)
+  let baseMaint = isEv ? 450 : EURO_MAKES.has(mk) ? 1650 : LUXURY_MAKES.has(mk) ? (isV8 || /\b(ls|gx|lx)\b/.test(mod) ? 1300 : 950) : (["toyota", "honda", "mazda", "scion"].includes(mk) ? 620 : 760);
+  if (/\bf[\s-]?sport\b|\bamg\b|\bm[\s-]?sport\b|\bturbo\b/i.test(txt)) baseMaint *= 1.12;
+  const miMult = mi >= 200000 ? 2.15 : mi >= 165000 ? 1.85 : mi >= 135000 ? 1.55 : mi >= 100000 ? 1.28 : mi >= 60000 ? 1.05 : 0.85;
+  const ageFloor = age >= 18 ? 1.55 : age >= 14 ? 1.35 : age >= 10 ? 1.15 : 0.85;
+  const wearMult = Math.max(miMult, ageFloor);
+  const pitfallReserveYr = Math.min(1000, Math.round(miIntel.pitfalls.filter((p) => p.severity === "high" || p.severity === "critical").reduce((a, p) => a + (p.estCost || 0) * 0.18, 0)));
+  const maintYr = Math.round((baseMaint * wearMult + pitfallReserveYr) / 25) * 25;
+  const deferredMaint = miIntel.deferredMaintenance?.totalExposure || 0;
+
+  // 3. Annual Insurance Estimate (Full Coverage & Liability-Only, tuned by state, vehicle & driver profile)
+  const stMult = LOW_INS_STATES.has(st) ? 0.88 : HIGH_INS_STATES.has(st) ? 1.22 : 1.0;
+  const ageInsMult = { under_25: 1.55, "25_35": 1.05, "35_60": 0.92, "60_plus": 0.95 }[String(driverAge || "25_35").toLowerCase()] ?? 1.0;
+  const recInsMult = { clean: 1.0, minor_ticket: 1.18, accident_dui: 1.45 }[String(drivingRecord || "clean").toLowerCase()] ?? 1.0;
+  let vehInsMult = isEv && mk === "tesla" ? 1.34 : EURO_MAKES.has(mk) ? 1.26 : LUXURY_MAKES.has(mk) ? (isV8 ? 1.22 : 1.15) : 0.96;
+  if (/\bf[\s-]?sport\b|\bgti\b|\bwrx\b|\bsi\b|\btype r\b/i.test(txt)) vehInsMult *= 1.08;
+  const theftSurcharge = ["hyundai", "kia"].includes(mk) && yr >= 2011 && yr <= 2021;
+  if (theftSurcharge) vehInsMult *= 1.35;
+  const valMult = price > 0 && price <= 9500 ? 0.86 : price > 0 && price <= 18000 ? 0.94 : price >= 32000 ? 1.12 : 1.0;
+  const titleInsMult = ["rebuilt", "salvage", "flood", "lemon"].includes(String(title).toLowerCase()) ? 1.22 : 1.0;
+
+  const insuranceFullYr = Math.round((1650 * stMult * ageInsMult * recInsMult * vehInsMult * valMult * titleInsMult) / 25) * 25;
+  const insuranceLiabilityYr = Math.round((740 * stMult * ageInsMult * recInsMult * (theftSurcharge ? 1.15 : 1.0)) / 25) * 25;
+  const covMode = String(coverage || "full").toLowerCase();
+  const activeCoverage = covMode === "liability" || (covMode === "auto" && price > 0 && price <= 6500) ? "liability" : "full";
+  const insuranceYr = activeCoverage === "liability" ? insuranceLiabilityYr : insuranceFullYr;
+
+  const annualRunningCost = maintYr + insuranceYr + fuelYr;
+  const monthlyRunningCost = Math.round(annualRunningCost / 12);
+  const interp = (v, pts) => {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [[x1, y1], [x2, y2]] = [pts[i], pts[i + 1]];
+      if (v <= x1) return y1;
+      if (v <= x2) return y1 + ((v - x1) / (x2 - x1)) * (y2 - y1);
+    }
+    return pts.at(-1)[1];
+  };
+  // Deterministic 1-5 ratings for scoring rubric
+  const maintRating = +interp(maintYr + deferredMaint * 0.25, [[650, 5], [1000, 4.2], [1500, 3.2], [2200, 2.0], [3200, 1]]).toFixed(2);
+  const runningRating = +interp(insuranceYr + fuelYr, [[2400, 5], [3200, 4.1], [4100, 3.1], [5200, 2.0], [6500, 1]]).toFixed(2);
+
+  return {
+    mpg, premiumFuel, fuelYr, maintYr, deferredMaint, pitfallReserveYr,
+    insuranceYr, insuranceFullYr, insuranceLiabilityYr, activeCoverage, driverAge, drivingRecord, theftSurcharge,
+    annualRunningCost, monthlyRunningCost, fiveYearRunningCost: annualRunningCost * 5 + deferredMaint,
+    maintRating, runningRating,
   };
 }
 
@@ -216,8 +347,12 @@ export function parseCraigslistSapiJson(json, fallbackMake = "", fallbackModel =
     const slug = it.find((x) => Array.isArray(x) && x[0] === 6)?.[1] || "car";
     const title = it.find((x, idx) => idx > 5 && typeof x === "string") || "";
     const hay = `${title} ${slug}`.toLowerCase();
-    // Filter out Craigslist keyword-spam ads (e.g. Kia Optima listing "not a toyota camry")
-    if (fallbackModel && !hay.includes(String(fallbackModel).toLowerCase().replace(/[^a-z0-9]/g, "")) && !hay.includes(String(fallbackModel).toLowerCase())) return [];
+    const normHay = hay.replace(/[^a-z0-9]/g, "");
+    const normMod = String(fallbackModel || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const normMk = String(fallbackMake || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    // Filter out Craigslist keyword-spam ads (require model match + make match if provided)
+    if (normMod && !normHay.includes(normMod)) return [];
+    if (normMk && !normHay.includes(normMk)) return [];
     const year = Number(title.match(/\b(199\d|20[0-2]\d)\b/)?.[1]) || Number(slug.match(/\b(199\d|20[0-2]\d)\b/)?.[1]) || "";
     return [{
       year, make: fallbackMake, model: fallbackModel, trim: "", asking: price, mileage: "",
@@ -228,9 +363,13 @@ export function parseCraigslistSapiJson(json, fallbackMake = "", fallbackModel =
   });
 }
 
+let lastISeeAt = 0;
 async function scanISeeCars({ make, model, zip, radius, minYear, maxPrice, maxMileage, limit }) {
-  const mkSlug = String(make).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
-  const modSlug = String(model).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
+  const wait = 2400 - (Date.now() - lastISeeAt);
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastISeeAt = Date.now();
+  const mkSlug = String(make).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const modSlug = String(model).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const p = new URLSearchParams({
     Location: String(zip), Radius: String(radius), Price_max: String(maxPrice),
     Year_min: String(minYear), Mileage_max: String(maxMileage),
@@ -239,19 +378,76 @@ async function scanISeeCars({ make, model, zip, radius, minYear, maxPrice, maxMi
   const res = await fetch(url, { signal: AbortSignal.timeout(12000), headers: { "User-Agent": BROWSER_UA, Accept: "text/html" } });
   if (!res.ok) return [];
   const items = parseISeeCarsHtml(await res.text(), make, model);
-  return items.filter((x) =>
-    (!maxPrice || x.asking <= maxPrice) &&
-    (!maxMileage || !x.mileage || x.mileage <= maxMileage) &&
-    (!minYear || !x.year || x.year >= minYear)
-  ).slice(0, limit);
+  const normMk = String(make).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const normMod = String(model).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return items.filter((x) => {
+    const xMk = String(x.make || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const xMod = String(x.model || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    return xMk === normMk && (xMod.includes(normMod) || normMod.includes(xMod)) &&
+      (!maxPrice || x.asking <= maxPrice) &&
+      (!maxMileage || !x.mileage || x.mileage <= maxMileage) &&
+      (!minYear || !x.year || x.year >= minYear);
+  }).slice(0, limit);
+}
+
+// Regional Craigslist metro clusters for automatic multi-metro fan-out based on search radius
+const CL_NEIGHBORS = {
+  richmond: ["washingtondc", "norfolk", "charlottesville", "fredericksburg", "raleigh", "roanoke"],
+  washingtondc: ["baltimore", "richmond", "fredericksburg", "charlottesville", "harrisburg", "philadelphia"],
+  norfolk: ["richmond", "raleigh", "outerbanks", "washingtondc"],
+  raleigh: ["greensboro", "charlotte", "fayetteville", "richmond", "norfolk"],
+  charlotte: ["greensboro", "raleigh", "greenville", "columbia", "asheville"],
+  austin: ["sanantonio", "houston", "dallas", "waco", "killeen"],
+  dallas: ["austin", "houston", "waco", "oklahomacity", "shreveport"],
+  houston: ["austin", "sanantonio", "dallas", "beaumont", "galveston"],
+  atlanta: ["athensga", "macon", "chattanooga", "bham", "greenville", "charlotte"],
+  miami: ["tampa", "orlando", "fortmyers", "treasure", "westpalmbeach"],
+  tampa: ["orlando", "sarasota", "fortmyers", "miami", "gainesville"],
+  losangeles: ["orangecounty", "inlandempire", "sandiego", "ventura", "bakersfield"],
+  sfbay: ["sacramento", "stockton", "monterey", "fresno", "modesto"],
+  seattle: ["portland", "bellingham", "olympic", "yakima", "spokane"],
+  newyork: ["newjersey", "hudsonvalley", "hartford", "philadelphia", "newhaven"],
+  philadelphia: ["newjersey", "delaware", "baltimore", "allentown", "lancaster", "newyork"],
+  chicago: ["milwaukee", "rockford", "southbend", "indianapolis", "madison"],
+  boston: ["providence", "worcester", "nh", "hartford", "maine"],
+  denver: ["boulder", "cosprings", "fortcollins", "pueblo"],
+  phoenix: ["tucson", "flagstaff", "prescott", "lasvegas"],
+};
+
+export function expandCraigslistRegions(primaryRegion = "richmond", radius = 150) {
+  const base = String(primaryRegion || "richmond").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!base) return ["richmond"];
+  const neighbors = CL_NEIGHBORS[base] || [];
+  const maxRegions = radius >= 200 ? 6 : radius >= 100 ? 4 : radius >= 50 ? 2 : 1;
+  return [...new Set([base, ...neighbors])].slice(0, maxRegions);
+}
+
+/**
+ * Parse individual Craigslist posting HTML to recover odometer mileage, title status, VIN & transmission.
+ */
+export function parseCraigslistDetailHtml(html) {
+  const s = String(html || "");
+  const attr = (label) => {
+    const m = s.match(new RegExp(`${label}\\s*:\\s*(?:<[^>]+>\\s*)*([^<\\n]{1,40})`, "i"));
+    return m ? m[1].trim() : "";
+  };
+  const odoRaw = attr("odometer");
+  let mileage = num(odoRaw.replace(/[^\d]/g, ""));
+  if (mileage > 0 && mileage < 400) mileage *= 1000; // sellers typing "118" meaning 118,000
+  const titleRaw = attr("title status").toLowerCase();
+  const title = /salvage/.test(titleRaw) ? "salvage" : /rebuilt/.test(titleRaw) ? "rebuilt" : /lien/.test(titleRaw) ? "lien" : /missing|parts/.test(titleRaw) ? "salvage" : titleRaw ? "clean" : "";
+  const vinRaw = attr("VIN").replace(/[^A-HJ-NPR-Z0-9]/gi, "").toUpperCase();
+  const vin = vinRaw.length === 17 ? vinRaw : (s.match(/\b([A-HJ-NPR-Z0-9]{17})\b/)?.[1] || "");
+  const transmission = attr("transmission").toLowerCase();
+  return { mileage: mileage >= 500 && mileage <= 500000 ? mileage : "", title, vin, transmission };
 }
 
 const clAreaCache = new Map();
-async function scanCraigslistSapi({ region = "richmond", make, model, minYear, maxPrice, maxMileage, limit }) {
+async function scanCraigslistOneRegion({ region = "richmond", make, model, minYear, maxPrice, maxMileage, limit }) {
   const reg = String(region || "richmond").toLowerCase().replace(/[^a-z0-9]/g, "");
   let areaId = clAreaCache.get(reg);
   if (!areaId) {
-    const html = await (await fetch(`https://${reg}.craigslist.org/search/cto`, { signal: AbortSignal.timeout(8000), headers: { "User-Agent": BROWSER_UA } })).text();
+    const html = await (await fetch(`https://${reg}.craigslist.org/search/cto`, { signal: AbortSignal.timeout(7000), headers: { "User-Agent": BROWSER_UA } })).text();
     areaId = html.match(/areaId["':\s=]+(\d+)/i)?.[1];
     if (areaId) clAreaCache.set(reg, areaId);
   }
@@ -261,10 +457,42 @@ async function scanCraigslistSapi({ region = "richmond", make, model, minYear, m
     max_price: String(maxPrice), min_auto_year: String(minYear), max_auto_miles: String(maxMileage),
     auto_title_status: "1", purveyor: "owner", query: `${make} ${model}`.trim(), searchPath: "cto",
   });
-  const res = await fetch(`https://sapi.craigslist.org/web/v8/postings/search/full?${p}`, { signal: AbortSignal.timeout(10000), headers: { "User-Agent": BROWSER_UA, Accept: "application/json" } });
+  const res = await fetch(`https://sapi.craigslist.org/web/v8/postings/search/full?${p}`, { signal: AbortSignal.timeout(9000), headers: { "User-Agent": BROWSER_UA, Accept: "application/json" } });
   if (!res.ok) return [];
   const items = parseCraigslistSapiJson(await res.json(), make, model, reg);
   return items.filter((x) => (!maxPrice || x.asking <= maxPrice) && (!minYear || !x.year || x.year >= minYear)).slice(0, limit);
+}
+
+async function scanCraigslistSapi({ region = "richmond", radius = 150, make, model, minYear, maxPrice, maxMileage, limit, enrichDetails = true }) {
+  const regions = expandCraigslistRegions(region, radius);
+  const settled = await Promise.allSettled(
+    regions.map((reg) => scanCraigslistOneRegion({ region: reg, make, model, minYear, maxPrice, maxMileage, limit: Math.min(6, limit) }))
+  );
+  const seenUrl = new Set(), seenFp = new Set(), combined = [];
+  for (const r of settled) {
+    if (r.status !== "fulfilled") continue;
+    for (const item of r.value) {
+      const fp = `${item.year}|${item.asking}|${(item.notes || "").toLowerCase().slice(0, 32)}`;
+      if ((item.url && seenUrl.has(item.url)) || seenFp.has(fp)) continue;
+      if (item.url) seenUrl.add(item.url);
+      seenFp.add(fp);
+      combined.push(item);
+    }
+  }
+  const top = combined.slice(0, limit);
+  // Politely enrich top private-party hits with real odometer, title status & VIN from posting page
+  if (enrichDetails && top.length) {
+    await Promise.allSettled(top.slice(0, 6).map(async (it) => {
+      if (!it.url || it.mileage) return;
+      const res = await fetch(it.url, { signal: AbortSignal.timeout(6500), headers: { "User-Agent": BROWSER_UA, Accept: "text/html" } });
+      if (!res.ok) return;
+      const d = parseCraigslistDetailHtml(await res.text());
+      if (d.mileage) it.mileage = d.mileage;
+      if (d.title) it.title = d.title;
+      if (d.vin) it.vin = d.vin;
+    }));
+  }
+  return top;
 }
 
 /**
@@ -322,7 +550,7 @@ export async function scanLiveInventoryApi({
   if (!offline && make && model) {
     const [iseeRes, clRes] = await Promise.allSettled([
       scanISeeCars({ make, model, zip, radius, minYear, maxPrice, maxMileage, limit }),
-      scanCraigslistSapi({ region: craigslistRegion, make, model, minYear, maxPrice, maxMileage, limit: Math.min(8, limit) }),
+      scanCraigslistSapi({ region: craigslistRegion, radius, make, model, minYear, maxPrice, maxMileage, limit: Math.min(10, limit) }),
     ]);
     const iseeItems = iseeRes.status === "fulfilled" ? iseeRes.value : [];
     const clItems = clRes.status === "fulfilled" ? clRes.value : [];

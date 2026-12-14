@@ -2,6 +2,16 @@
 
 All notable versions of **Car-Ops** are documented in this file.
 
+## [2.3.0] — Realistic Deal Grading, Ownership Cost Engine, Multi-Metro Craigslist & Expanded Reliability DB
+- **Per-Vehicle Ownership Cost Engine (`estimateOwnershipCosts`)**: Estimates annual **maintenance** (brand tier × age/mileage wear + known high/critical pitfall reserve + immediate deferred maintenance), **insurance** (state factor × driver age bracket × driving record × full/liability/auto coverage × luxury/sport/EV/rebuilt multipliers + 35% Kia/Hyundai theft surcharge), and **fuel** (model MPG + premium 91/93 octane surcharge).
+- **Realistic Deal Rubric Overhaul**:
+  - Rebalanced 10-dimension weights so Maintenance & Records (10%) and Insurance & Fuel (10%) directly move scores, and Effective Price vs. Market (22%) incorporates deferred maintenance.
+  - Added **absolute mileage wear ceiling** (so 150k–200k+ mi older cars can never score 5/5 on mileage) plus hard caps (`>=180k mi -> max 72 B-`, `>=150k mi -> max 79 B+`, critical powertrain defects `-> max 58 D+`, unverified pre-Carfax scan leads `-> soft cap 84 A-`).
+  - Recalibrated multi-stage depreciation curve for 10–25 year old luxury sedans & body-on-frame icons, fixing inflated valuations on older LS/GX/GS/IS vehicles and fixing substring model-key matching.
+- **Multi-Metro Craigslist Fan-Out & Detail Enrichment**: Automatically expands Craigslist SAPI searches across nearby regional metros inside `search_radius_miles` (`expandCraigslistRegions`) and enriches top private-party hits with real odometer, title status, and VIN from listing pages (`parseCraigslistDetailHtml`).
+- **Expanded Powertrain Reliability DB (14 → 23 Makes)**: Added Infiniti, Scion, Buick, Jeep, Genesis, Volvo, GMC, Dodge, and Cadillac defect/sweet-spot/sister-car intelligence plus matching MSRP & MPG tables.
+- Expanded automated test suite to 14 tests (`node --test`).
+
 ## [2.2.0] — Autonomous Zero-API-Key Live Discovery (iSeeCars + Craigslist SAPI)
 - Built 100% hands-free live inventory scanning (`scan-live`) requiring **zero user effort and zero API keys**:
   - **iSeeCars Live Parser** (`parseISeeCarsHtml`): pulls nationwide dealer listings by ZIP, radius, make/model, max price, min year, and max mileage with exact 17-char VINs, mileages, cities, and direct listing URLs.
