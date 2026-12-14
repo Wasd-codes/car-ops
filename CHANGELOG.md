@@ -1,0 +1,31 @@
+# Changelog
+
+All notable versions of **Car-Ops** are documented in this file.
+
+## [2.1.0] — Market Valuation, Alert-Email Batch Ingest & Live Inventory APIs
+- Added **Market Engine** (`skills/car-ops/scripts/lib/market-engine.mjs`):
+  - **Fair-Market Valuation Estimator (`market`)**: Brand depreciation retention curves, mileage/title/seller-type multipliers, and automatic **pipeline peer-comp blending** once 2+ matching cars exist in `deals.tsv`.
+  - **Zero-Bot-Wall Alert Email Batch Ingestor (`ingest-alerts`)**: Decodes quoted-printable `.eml`/HTML daily saved-search emails or multi-listing pastes from CarGurus, AutoTempest, Autotrader, and Cars.com into deduplicated, auto-valued, A+–F ranked pipeline leads.
+  - **Official Live JSON Inventory API Connectors (`scan-live` + `.env`)**: Added support for `MARKETCHECK_API_KEY` and `AUTO_DEV_API_KEY` via environment variables or `~/.car-ops/.env`.
+- Upgraded `ingest` to auto-populate Fair Market Value and initial A+–F deal scores, plus added `--stdin` mode to prevent shell `$price` expansion on macOS/Windows.
+- Expanded automated test suite to 12 tests (`node --test`).
+
+## [2.0.1] — Lean Architectural Refactor (>74% Line / >50% Byte Reduction)
+- Refactored the entire runtime codebase from **4,586 lines / 190.9 KB** down to **1,180 lines / 95.3 KB** without removing any command, portal, state rule, reliability entry, or export.
+- Unified shared numeric/currency/amortization helpers (`num`, `money`, `money2`, `loanPmt`) into `state-rules.mjs`.
+- Replaced repetitive imperative builders with declarative data tables for all 50 states (+ DC), 14 vehicle makes, and 20+ US/international portals.
+- Adopted native `AbortSignal.timeout()` across network fetches and streamlined CLI dispatch via `camelFlags`, `ctx`, `patchRow`, and piecewise linear scoring interpolation.
+
+## [2.0.0] — Forensics, 50-State Rules, Reliability DB & Interactive Command Center
+- Added **50-State (+ DC) Tax & Fee Rules Engine** (`state-rules.mjs`, `state` command): base sales tax, statutory doc-fee caps (CA $85, NY $175, TX $225, etc.), South Carolina's $500 sales tax cap, trade-in tax credit laws, and rust-belt detection.
+- Added **Powertrain Reliability & Sister-Car Arbitrage DB** (`reliability-db.mjs`, `check-model` command): curated defect/sweet-spot database, mileage-triggered deferred maintenance exposure ($), and zero-hype alternative models.
+- Added **Smart Listing Ingestor & Trim-Fraud Detector** (`ingest.mjs`, `ingest` & `watch` commands): JSON-LD/HTML/text extraction, 13 red-flag phrase scanners, live NHTSA trim/spec mismatch detection, and active URL liveness/price-drop monitoring.
+- Added **Dealer Quote & Payment-Packing Auditor + Outreach Drafter** (`quote-audit.mjs`, `audit-quote` & `draft` commands, `modes/quote-audit.md`): exposes illegal/excess doc fees, junk add-ons, tax discrepancies, and hidden F&I principal packed into monthly payments.
+- Added **Interactive Command Center** (`dashboard.mjs`, `dashboard`, `report`, `export` commands, `modes/watch.md`): instant ANSI terminal dashboard + self-contained offline HTML/SVG visual dashboard with Price-vs-Mileage sweet-spot scatter plot.
+- Expanded portal deep-link engine to **20+ US & international (`US`, `CA`, `UK`, `EU`, `AU`) portals**.
+
+## [1.0.0] — Initial Cross-Platform Car-Ops Skill Release
+- Created portable Open Agent Skills bundle (`skills/car-ops/SKILL.md`) for Claude Code & Gemini CLI on macOS and Windows.
+- Authored 10 modular operational modes (`onboard`, `scan`, `evaluate`, `vin-audit`, `negotiate`, `inspect`, `compare`, `pipeline`, `patterns`, `_custom`) and 4 domain reference guides (`scoring-rubric`, `fee-guide`, `sources`, `reliability-flags`).
+- Built zero-dependency Node.js CLI (`car-ops.mjs`) with ISO 3779 VIN check-digit + live NHTSA vPIC/Recalls/Complaints audit, multi-portal search URL generator, OTD/reverse-OTD & 5-year TCO math, deterministic 10-dimension A+–F deal scorer, and atomic TSV pipeline ledger (`deals.tsv`, `price-history.tsv`).
+- Built cross-platform installers (`install.mjs`, `install.sh`, `install.ps1`) with upgrade-safe `modes/_custom.md` preservation and automated `node --test` suite.
