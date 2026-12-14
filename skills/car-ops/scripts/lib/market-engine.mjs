@@ -159,14 +159,124 @@ export function parseAlertEmailOrBatch(rawContent) {
   });
 }
 
+const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 /**
- * Live Official Automotive Inventory APIs (Auto.dev & Marketcheck) — zero scraping, structured JSON!
+ * Parse iSeeCars search HTML (structured schema.org/Vehicle JSON-LD + card URL & city/state).
+ */
+export function parseISeeCarsHtml(html, fallbackMake = "", fallbackModel = "") {
+  const out = [];
+  const cardRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>([\s\S]{0,4500}?)(?=<script[^>]+type=["']application\/ld\+json["']|$)/gi;
+  let m;
+  while ((m = cardRe.exec(String(html || ""))) !== null) {
+    let v;
+    try { v = JSON.parse(m[1]); } catch { continue; }
+    if (!v || v["@type"] !== "Vehicle") continue;
+    const after = m[2] || "";
+    const url = after.match(/data-listing-url=["'](https?:\/\/[^"']+)["']/i)?.[1] || "";
+    const listItems = [...after.matchAll(/<li>([^<]+)<\/li>/gi)].map((x) => x[1].trim());
+    const loc = listItems.find((x) => /,\s*[A-Z]{2}\b/.test(x)) || "";
+    const name = String(v.name || "");
+    const year = Number(name.match(/\b(199\d|20[0-2]\d)\b/)?.[1]) || "";
+    const make = v.brand?.name || v.brand || fallbackMake;
+    const model = v.model || fallbackModel;
+    // Extract trim cleanly from "2016 Mazda MAZDA3 i Touring - 108,584 mi"
+    const cleanTitle = name.replace(/\s*-\s*[\d,]+\s*mi.*$/i, "").replace(new RegExp(`^\\s*${year}\\s+${make}\\s+${model}\\s*`, "i"), "").trim();
+    const asking = num(v.offers?.price);
+    const mileage = num(typeof v.mileageFromOdometer === "object" ? v.mileageFromOdometer?.value : v.mileageFromOdometer);
+    if (asking >= 1500) {
+      out.push({
+        year, make, model, trim: cleanTitle, asking, mileage,
+        vin: String(v.vehicleIdentificationNumber || "").trim().toUpperCase(),
+        dom: "", seller_type: "dealer", seller_name: "", location: loc,
+        source: "iSeeCars", url,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse Craigslist SAPI v8 JSON response into clean private-party by-owner leads.
+ */
+export function parseCraigslistSapiJson(json, fallbackMake = "", fallbackModel = "", fallbackSub = "richmond") {
+  const dec = json?.data?.decode;
+  const items = json?.data?.items;
+  if (!dec || !Array.isArray(items)) return [];
+  return items.flatMap((it) => {
+    const price = Number(it[3]) || 0;
+    if (price < 1500) return [];
+    const pid = dec.minPostingId + it[0];
+    const [locIdxStr, rest = ""] = String(it[4] || "0:0").split(":");
+    const loc = dec.locations?.[Number(locIdxStr)];
+    const sub = loc?.[1] || fallbackSub;
+    const subarea = loc?.[2] ? `${loc[2]}/` : "";
+    const descIdx = Number(rest.split("~")[0] || 0);
+    const locName = typeof dec.locationDescriptions?.[descIdx] === "string" ? dec.locationDescriptions[descIdx] : sub;
+    const slug = it.find((x) => Array.isArray(x) && x[0] === 6)?.[1] || "car";
+    const title = it.find((x, idx) => idx > 5 && typeof x === "string") || "";
+    const hay = `${title} ${slug}`.toLowerCase();
+    // Filter out Craigslist keyword-spam ads (e.g. Kia Optima listing "not a toyota camry")
+    if (fallbackModel && !hay.includes(String(fallbackModel).toLowerCase().replace(/[^a-z0-9]/g, "")) && !hay.includes(String(fallbackModel).toLowerCase())) return [];
+    const year = Number(title.match(/\b(199\d|20[0-2]\d)\b/)?.[1]) || Number(slug.match(/\b(199\d|20[0-2]\d)\b/)?.[1]) || "";
+    return [{
+      year, make: fallbackMake, model: fallbackModel, trim: "", asking: price, mileage: "",
+      vin: "", dom: "", seller_type: "private", seller_name: "Private Owner", location: locName,
+      source: "Craigslist", url: `https://${sub}.craigslist.org/${subarea}cto/d/${slug}/${pid}.html`,
+      title: "clean", notes: title.slice(0, 120),
+    }];
+  });
+}
+
+async function scanISeeCars({ make, model, zip, radius, minYear, maxPrice, maxMileage, limit }) {
+  const mkSlug = String(make).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
+  const modSlug = String(model).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
+  const p = new URLSearchParams({
+    Location: String(zip), Radius: String(radius), Price_max: String(maxPrice),
+    Year_min: String(minYear), Mileage_max: String(maxMileage),
+  });
+  const url = `https://www.iseecars.com/used-cars/used-${mkSlug}-${modSlug}-for-sale?${p}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(12000), headers: { "User-Agent": BROWSER_UA, Accept: "text/html" } });
+  if (!res.ok) return [];
+  const items = parseISeeCarsHtml(await res.text(), make, model);
+  return items.filter((x) =>
+    (!maxPrice || x.asking <= maxPrice) &&
+    (!maxMileage || !x.mileage || x.mileage <= maxMileage) &&
+    (!minYear || !x.year || x.year >= minYear)
+  ).slice(0, limit);
+}
+
+const clAreaCache = new Map();
+async function scanCraigslistSapi({ region = "richmond", make, model, minYear, maxPrice, maxMileage, limit }) {
+  const reg = String(region || "richmond").toLowerCase().replace(/[^a-z0-9]/g, "");
+  let areaId = clAreaCache.get(reg);
+  if (!areaId) {
+    const html = await (await fetch(`https://${reg}.craigslist.org/search/cto`, { signal: AbortSignal.timeout(8000), headers: { "User-Agent": BROWSER_UA } })).text();
+    areaId = html.match(/areaId["':\s=]+(\d+)/i)?.[1];
+    if (areaId) clAreaCache.set(reg, areaId);
+  }
+  if (!areaId) return [];
+  const p = new URLSearchParams({
+    batch: `${areaId}-0-360-0-0`, cc: "US", lang: "en",
+    max_price: String(maxPrice), min_auto_year: String(minYear), max_auto_miles: String(maxMileage),
+    auto_title_status: "1", purveyor: "owner", query: `${make} ${model}`.trim(), searchPath: "cto",
+  });
+  const res = await fetch(`https://sapi.craigslist.org/web/v8/postings/search/full?${p}`, { signal: AbortSignal.timeout(10000), headers: { "User-Agent": BROWSER_UA, Accept: "application/json" } });
+  if (!res.ok) return [];
+  const items = parseCraigslistSapiJson(await res.json(), make, model, reg);
+  return items.filter((x) => (!maxPrice || x.asking <= maxPrice) && (!minYear || !x.year || x.year >= minYear)).slice(0, limit);
+}
+
+/**
+ * Autonomous Multi-Source Live Inventory Scanner:
+ * 1. Marketcheck / Auto.dev official JSON APIs (if API keys configured in ~/.car-ops/.env)
+ * 2. Zero-API-key live nationwide feeds: iSeeCars (dealers w/ real VINs) + Craigslist SAPI (private-party $0 doc fee!)
  */
 export async function scanLiveInventoryApi({
   make, model, zip = "78701", radius = 150, minYear = 2018, maxYear = new Date().getFullYear(),
-  maxPrice = 25000, maxMileage = 80000, limit = 15, env = process.env, offline = false,
+  maxPrice = 25000, maxMileage = 80000, limit = 15, craigslistRegion = "richmond", env = process.env, offline = false,
 }) {
-  // 1. Marketcheck API (free dev tier: MARKETCHECK_API_KEY)
+  // 1. Marketcheck API (optional free dev tier: MARKETCHECK_API_KEY)
   if (env.MARKETCHECK_API_KEY) {
     const p = new URLSearchParams({
       api_key: env.MARKETCHECK_API_KEY, make, model, zip: String(zip), radius: String(radius),
@@ -174,76 +284,57 @@ export async function scanLiveInventoryApi({
       car_type: "used", rows: String(limit), sort_by: "price", sort_order: "asc",
     });
     const res = await fetch(`https://mc-api.marketcheck.com/v2/search/car/active?${p}`, { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) return { ok: false, provider: "marketcheck", error: `HTTP ${res.status}`, items: [] };
-    const data = await res.json();
-    const items = (data.listings || []).map((l) => ({
-      year: l.build?.year || "", make: l.build?.make || make, model: l.build?.model || model, trim: l.build?.trim || "",
-      asking: l.price || "", mileage: l.miles || "", vin: l.vin || "", dom: l.dom || "",
-      seller_type: l.inventory_type === "cpo" ? "cpo" : "dealer", seller_name: l.dealer?.name || "",
-      location: [l.dealer?.city, l.dealer?.state].filter(Boolean).join(", "), source: "Marketcheck", url: l.vdp_url || "",
-    }));
-    return { ok: true, provider: "marketcheck", totalFound: data.num_found || items.length, items };
+    if (res.ok) {
+      const data = await res.json();
+      const items = (data.listings || []).map((l) => ({
+        year: l.build?.year || "", make: l.build?.make || make, model: l.build?.model || model, trim: l.build?.trim || "",
+        asking: l.price || "", mileage: l.miles || "", vin: l.vin || "", dom: l.dom || "",
+        seller_type: l.inventory_type === "cpo" ? "cpo" : "dealer", seller_name: l.dealer?.name || "",
+        location: [l.dealer?.city, l.dealer?.state].filter(Boolean).join(", "), source: "Marketcheck", url: l.vdp_url || "",
+      }));
+      return { ok: true, provider: "marketcheck", totalFound: data.num_found || items.length, items };
+    }
   }
 
-  // 2. Auto.dev API (free tier: AUTO_DEV_API_KEY)
+  // 2. Auto.dev API (optional free tier: AUTO_DEV_API_KEY)
   if (env.AUTO_DEV_API_KEY) {
     const p = new URLSearchParams({
       make, model, location: String(zip), radius: String(radius),
-      year_min: String(minYear), year_max: String(maxYear), price_max: String(maxPrice),
-      mileage: String(maxMileage), page: "1",
+      year_min: String(minYear), year_max: String(maxYear), price_max: String(maxPrice), mileage: String(maxMileage), page: "1",
     });
     const res = await fetch(`https://auto.dev/api/listings?${p}`, {
-      signal: AbortSignal.timeout(12000),
-      headers: { Authorization: `Bearer ${env.AUTO_DEV_API_KEY}` },
-    });
-    if (!res.ok) return { ok: false, provider: "auto.dev", error: `HTTP ${res.status}`, items: [] };
-    const data = await res.json();
-    const items = (data.records || []).slice(0, limit).map((l) => ({
-      year: l.year || "", make: l.make || make, model: l.model || model, trim: l.trim || "",
-      asking: num(l.priceUnformatted ?? l.price), mileage: num(l.mileageUnformatted ?? l.mileage),
-      vin: l.vin || "", dom: l.createdAt ? Math.max(0, Math.round((Date.now() - Date.parse(l.createdAt)) / 86400000)) : "",
-      seller_type: "dealer", seller_name: l.dealerName || "",
-      location: [l.city, l.state].filter(Boolean).join(", "), source: "Auto.dev", url: l.clickoffUrl || "",
-    }));
-    return { ok: true, provider: "auto.dev", totalFound: data.totalCount || items.length, items };
-  }
-
-  // 3. Zero-API-key Live Fallback: CarMax public JSON — STRICT target make/model & budget match only (never random /cars/all!)
-  if (!offline && make && model) try {
-    const uri = `/cars/${make.toLowerCase()}/${model.toLowerCase()}`;
-    const cmUrl = `https://www.carmax.com/cars/api/search/run?uri=${encodeURIComponent(uri)}&skip=0&take=${Math.min(24, Math.max(limit * 2, 12))}&zipCode=${encodeURIComponent(zip)}&shipping=${radius}&sort=price-asc`;
-    const res = await fetch(cmUrl, {
-      signal: AbortSignal.timeout(10000),
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Accept: "application/json" },
+      signal: AbortSignal.timeout(12000), headers: { Authorization: `Bearer ${env.AUTO_DEV_API_KEY}` },
     });
     if (res.ok) {
       const data = await res.json();
-      const mkL = make.toLowerCase(), modL = model.toLowerCase();
-      const items = (data.items || [])
-        .filter((l) =>
-          String(l.make || "").toLowerCase() === mkL &&
-          String(l.model || "").toLowerCase().includes(modL) &&
-          (!maxPrice || l.basePrice <= maxPrice) &&
-          (!maxMileage || l.mileage <= maxMileage) &&
-          (!minYear || l.year >= minYear) &&
-          (!radius || l.distance <= radius)
-        )
-        .slice(0, limit)
-        .map((l) => ({
-          year: l.year || "", make: l.make || make, model: l.model || model, trim: l.trim || "",
-          asking: l.basePrice || "", mileage: l.mileage || "", vin: l.vin || "", dom: "",
-          seller_type: "dealer", seller_name: `CarMax ${l.storeName || ""}`.trim(),
-          location: `${l.storeName || ""}, ${l.stateAbbreviation || ""} (${Math.round(l.distance || 0)} mi)`.trim(),
-          source: "CarMax", url: `https://www.carmax.com/car/${l.stockNumber}`,
-        }));
-      return { ok: true, provider: "carmax-live", totalFound: items.length, items };
+      const items = (data.records || []).slice(0, limit).map((l) => ({
+        year: l.year || "", make: l.make || make, model: l.model || model, trim: l.trim || "",
+        asking: num(l.priceUnformatted ?? l.price), mileage: num(l.mileageUnformatted ?? l.mileage),
+        vin: l.vin || "", dom: l.createdAt ? Math.max(0, Math.round((Date.now() - Date.parse(l.createdAt)) / 86400000)) : "",
+        seller_type: "dealer", seller_name: l.dealerName || "",
+        location: [l.city, l.state].filter(Boolean).join(", "), source: "Auto.dev", url: l.clickoffUrl || "",
+      }));
+      return { ok: true, provider: "auto.dev", totalFound: data.totalCount || items.length, items };
     }
-  } catch { /* fall through */ }
+  }
+
+  // 3. Zero-API-key Autonomous Live Feeds: iSeeCars (dealers w/ real VINs) + Craigslist SAPI (private-party $0 doc!)
+  if (!offline && make && model) {
+    const [iseeRes, clRes] = await Promise.allSettled([
+      scanISeeCars({ make, model, zip, radius, minYear, maxPrice, maxMileage, limit }),
+      scanCraigslistSapi({ region: craigslistRegion, make, model, minYear, maxPrice, maxMileage, limit: Math.min(8, limit) }),
+    ]);
+    const iseeItems = iseeRes.status === "fulfilled" ? iseeRes.value : [];
+    const clItems = clRes.status === "fulfilled" ? clRes.value : [];
+    const combined = [...iseeItems, ...clItems];
+    const providers = [iseeItems.length && "iSeeCars", clItems.length && "Craigslist"].filter(Boolean).join("+") || "iSeeCars+Craigslist";
+    return { ok: true, provider: providers, totalFound: combined.length, items: combined };
+  }
 
   return {
     ok: false,
     provider: "none",
-    error: "No live API key configured (MARKETCHECK_API_KEY or AUTO_DEV_API_KEY in ~/.car-ops/.env). Major sub-$10k portals (CarGurus, AutoTempest, Cars.com, FB Marketplace) block direct scraping — paste search results or alert emails into 'ingest-alerts --stdin --save' for instant ranked triage.",
+    error: "Offline mode or missing make/model.",
     items: [],
   };
 }

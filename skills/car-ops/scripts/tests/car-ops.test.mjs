@@ -28,6 +28,8 @@ import {
   parseAlertEmailOrBatch,
   scanLiveInventoryApi,
   filterQualifyingLeads,
+  parseISeeCarsHtml,
+  parseCraigslistSapiJson,
   loadEnvFile,
   initWorkspace,
   addOrUpsertDeal,
@@ -408,6 +410,22 @@ Content-Transfer-Encoding: quoted-printable
     ], { maxOtd: 10000, maxMileage: 125000, minYear: 2012 });
     assert.equal(guarded.length, 1);
     assert.equal(guarded[0].make, "Mazda");
+
+    // Autonomous live feed parsers: iSeeCars JSON-LD+card HTML & Craigslist SAPI JSON
+    const iseeSample = `<script type="application/ld+json">{"@type":"Vehicle","vehicleIdentificationNumber":"3MZBM1W76GM303683","name":"2016 Mazda MAZDA3 i Touring - 108,584 mi","brand":"Mazda","model":"MAZDA3","mileageFromOdometer":108584,"offers":{"price":8479}}</script><div data-listing-url="https://www.iseecars.com/cars-for-sale#id=abc"><ul><li>Sedan</li><li>Dunn, NC</li></ul></div>`;
+    const iseeParsed = parseISeeCarsHtml(iseeSample, "Mazda", "Mazda3");
+    assert.equal(iseeParsed.length, 1);
+    assert.equal(iseeParsed[0].vin, "3MZBM1W76GM303683");
+    assert.equal(iseeParsed[0].asking, 8479);
+    assert.equal(iseeParsed[0].location, "Dunn, NC");
+    assert.equal(iseeParsed[0].url, "https://www.iseecars.com/cars-for-sale#id=abc");
+
+    const clSample = { data: { decode: { minPostingId: 8000000000, locations: [0, [10, "washingtondc", "nva"]], locationDescriptions: [0, "northern virginia"] }, items: [[100, 0, 145, 5950, "1:1~38.6~-77.3", "x", [6, "woodbridge-2012-honda-civic-lx"], "2012 Honda Civic LX"]] } };
+    const clParsed = parseCraigslistSapiJson(clSample, "Honda", "Civic", "richmond");
+    assert.equal(clParsed.length, 1);
+    assert.equal(clParsed[0].asking, 5950);
+    assert.equal(clParsed[0].seller_type, "private");
+    assert.equal(clParsed[0].url, "https://washingtondc.craigslist.org/nva/cto/d/woodbridge-2012-honda-civic-lx/8000000100.html");
 
     // .env loader + graceful no-key live API response
     fs.writeFileSync(path.join(tmpDir, ".env"), "AUTO_DEV_API_KEY=demo_key_123\n", "utf8");

@@ -10,18 +10,14 @@ Read [references/sources.md](../references/sources.md) for portal strengths, dea
 1. **Read Buyer Profile**
    Load `<data_dir>/buyer-profile.yml` (and `<data_dir>/sources.yml` if present). If missing, run **Onboard Mode** first.
 
-2. **Strict Target-First, Budget-First Live Discovery (Never Dump Random Over-Budget Cars)**
-   Run `scan-live` strictly against the user's `buyer-profile.yml` targets (which automatically enforces `est_otd <= budget.max_otd`, target make/model match, clean title, and zero critical powertrain pitfalls):
+2. **Autonomous Zero-User-Effort Live Discovery (Specific Listings Only — Strict Budget & Target Guardrails)**
+   Run `scan-live --save` — it automatically pulls **real, specific, clickable listings** with zero API keys required (combining **iSeeCars** nationwide dealer listings with real 17-char VINs + **Craigslist SAPI** private-party by-owner listings with $0 doc fee, or **Marketcheck / Auto.dev** if API keys are set in `~/.car-ops/.env`):
    ```
    node "<skill_dir>/scripts/car-ops.mjs" scan-live --save
    ```
-   - **HARD ANTI-GARBAGE RULE**: Never drop the user's target models or silently raise `max_otd` (e.g. pulling $11k–$13k random Versas/Volts for a $10k OTD buyer) just to return listings.
-   - If `scan-live` returns **0 qualifying target matches** because `MARKETCHECK_API_KEY` / `AUTO_DEV_API_KEY` is not set and CarGurus/AutoTempest/Cars.com/FB Marketplace block raw automated scraping:
-     1. State transparently why automated pulls returned 0 matches under `max_otd`.
-     2. Offer the **two highest-signal ways** to score real sub-budget target listings immediately:
-        - **Batch-Triage Pasted Results or Alert Emails**: Have the user copy-paste the listings from their target search (or save a CarGurus/AutoTempest `.eml` alert email) and run `ingest-alerts --stdin --save` — it instantly parses, filters by strict `max_otd` + reliability guardrails, values against Fair Market, and ranks the best `A+`–`B` buys.
-        - **Enable Free-Tier Live API**: Add `MARKETCHECK_API_KEY` or `AUTO_DEV_API_KEY` to `~/.car-ops/.env` so `scan-live` pulls nationwide sub-budget dealer listings directly as structured JSON.
-   - Also run `search-urls` when generating target-filtered deep links, and `check-model` to surface **zero-hype sister-car arbitrage** alternatives.
+   - **HARD GUARDRAILS**: `scan-live` strictly searches ONLY the user's `buyer-profile.yml` target models, enforces `est_otd <= budget.max_otd` (accounting for state tax + dealer doc fee vs $0 private-party doc fee!), rejects salvage/rebuilt/flood/lemon titles, and rejects critical powertrain traps (Jatco CVT, PowerShift DCT, Theta II).
+   - **Never dump generic search links or ask the user to go browse themselves** when they asked for listings! Always run `scan-live --save`, audit the top 3–5 winners' VINs live via `vin <VIN>`, and present a crisp ranked shortlist of real cars they can click and buy today.
+   - Only run `search-urls` if the user explicitly asks for portal search links.
 
 3. **Live Web Discovery (Public Search)**
    - Run targeted public web searches for each target model + user's city/metro + year/price window to surface fresh dealer listings, certified pre-owned (CPO) specials, local credit-union repo/fleet listings, and forum/enthusiast classifieds.

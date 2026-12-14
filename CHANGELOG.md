@@ -2,6 +2,12 @@
 
 All notable versions of **Car-Ops** are documented in this file.
 
+## [2.2.0] — Autonomous Zero-API-Key Live Discovery (iSeeCars + Craigslist SAPI)
+- Built 100% hands-free live inventory scanning (`scan-live`) requiring **zero user effort and zero API keys**:
+  - **iSeeCars Live Parser** (`parseISeeCarsHtml`): pulls nationwide dealer listings by ZIP, radius, make/model, max price, min year, and max mileage with exact 17-char VINs, mileages, cities, and direct listing URLs.
+  - **Craigslist SAPI Live Parser** (`parseCraigslistSapiJson`): auto-resolves regional `areaId` and pulls live private-party by-owner clean-title listings ($0 dealer doc fee) with keyword-spam filtering.
+- Combines live feeds with strict per-channel OTD caps (dealer doc fee vs. $0 private party), reliability guardrails, and automatic Fair-Market scoring.
+
 ## [2.1.1] — Strict Budget, Target-Model & Reliability Guardrails
 - Fixed `scan-live` and `ingest-alerts` to **strictly enforce** `budget.max_otd`, target make/model match, clean titles, and zero critical powertrain pitfalls (`filterQualifyingLeads`).
 - Removed off-target `/cars/all` fallback so Car-Ops never dumps random over-budget or low-reliability vehicles just to fill output.

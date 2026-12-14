@@ -11,12 +11,12 @@ import { buildSearchUrls, scanCraigslistRss, parseCraigslistRss } from "./lib/po
 import { extractListingText, extractFromJsonLd, detectTrimAndSpecFraud, fetchListingUrl } from "./lib/ingest.mjs";
 import { auditDealerQuote, draftOutreach } from "./lib/quote-audit.mjs";
 import { renderCliDashboard, generateHtmlDashboard } from "./lib/dashboard.mjs";
-import { estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, loadEnvFile } from "./lib/market-engine.mjs";
+import { estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, parseISeeCarsHtml, parseCraigslistSapiJson, loadEnvFile } from "./lib/market-engine.mjs";
 
 export {
   getStateRule, isRustBeltLocation, checkModelIntelligence, buildSearchUrls, parseCraigslistRss,
   extractListingText, extractFromJsonLd, detectTrimAndSpecFraud, auditDealerQuote, draftOutreach,
-  renderCliDashboard, generateHtmlDashboard, estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, loadEnvFile,
+  renderCliDashboard, generateHtmlDashboard, estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, parseISeeCarsHtml, parseCraigslistSapiJson, loadEnvFile,
 };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -367,32 +367,33 @@ const COMMANDS = {
     emit(f, est, () => console.log(`Fair Market (${est.confidence} conf, ${est.source}): ${money(est.fairMarket)} (range ${money(est.lowRange)}-${money(est.highRange)}) | Dealer ${money(est.dealerRetail)} | Private ${money(est.privateParty)}`));
   },
   async "scan-live"(_, f) {
-    const { d, prof, rows } = ctx(f), env = loadEnvFile(d), zip = f.zip || prof?.buyer?.zip || "78701", radius = num(f.radius, prof?.buyer?.search_radius_miles || 150);
+    const { d, prof, src, rows } = ctx(f), env = loadEnvFile(d), zip = f.zip || prof?.buyer?.zip || "78701", radius = num(f.radius, prof?.buyer?.search_radius_miles || 150);
+    const clRegion = f["cl-region"] || src?.craigslist_region || "richmond";
     const maxOtd = num(f["max-otd"], prof?.budget?.max_otd || 0);
-    const dealerMaxAsk = maxOtd ? calculateOtd({ state: prof?.buyer?.state || "", reverseOtd: maxOtd, taxRate: prof?.buyer?.sales_tax_rate_pct, docFee: prof?.buyer?.est_doc_fee_cap, titleReg: prof?.buyer?.est_title_reg_fee }).price : 0;
+    const privateMaxAsk = maxOtd ? calculateOtd({ state: prof?.buyer?.state || "", reverseOtd: maxOtd, taxRate: prof?.buyer?.sales_tax_rate_pct, docFee: 0, titleReg: prof?.buyer?.est_title_reg_fee }).price : 0;
     const tracked = rows(), res = [];
     for (const t of targetsOf(f, prof)) {
-      const capPrice = num(f["max-price"], dealerMaxAsk || t.max_price || 25000);
+      const capPrice = num(f["max-price"], privateMaxAsk || t.max_price || 25000);
       const maxMiles = num(f["max-miles"], t.max_mileage || prof?.criteria?.max_mileage || 125000);
       const minYr = num(f["min-year"], t.min_year || prof?.criteria?.min_year || 2012);
-      const r = await scanLiveInventoryApi({ make: t.make, model: t.model, zip, radius, minYear: minYr, maxYear: num(t.max_year, new Date().getFullYear()), maxPrice: capPrice, maxMileage: maxMiles, limit: num(f.limit, 15), env });
+      const r = await scanLiveInventoryApi({ make: t.make, model: t.model, zip, radius, minYear: minYr, maxYear: num(t.max_year, new Date().getFullYear()), maxPrice: capPrice, maxMileage: maxMiles, limit: num(f.limit, 15), craigslistRegion: clRegion, env });
       const enriched = (r.items || []).map((it) => {
         const asking = num(it.asking ?? it.price);
         const otd = asking ? Math.round(profOtd(prof, asking, { ...(it.seller_type === "private" && { docFee: 0 }) }).otdTotal) : 0;
         const mkt = estimateFairMarket({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage, sellerType: it.seller_type || "dealer", trim: it.trim, trackedRows: tracked });
         const mi = checkModelIntelligence({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage });
         const crit = mi.pitfalls.find((p) => p.severity === "critical");
-        const sc = asking ? calculateDealScore({ asking, market: mkt.fairMarket, mileage: it.mileage, year: it.year, reliability: mi.recommendedReliabilityRating, dom: it.dom || 14, missingVin: !it.vin }) : null;
+        const sc = asking ? calculateDealScore({ asking, market: mkt.fairMarket, mileage: it.mileage, year: it.year, reliability: mi.recommendedReliabilityRating, fees: it.seller_type === "private" ? 5 : 3, rustRisk: isRustBeltLocation(it.location) ? 2 : 4.5, dom: it.dom || 14, missingVin: !it.vin }) : null;
         return { ...it, asking, otd, fairMarket: mkt.fairMarket, reliability: mi.recommendedReliabilityRating, hasCriticalPitfall: Boolean(crit), warning: crit?.issue || "", grade: sc?.grade || "", score: sc?.score ?? "" };
       });
       const qualifying = filterQualifyingLeads(enriched, { maxOtd, maxMileage: maxMiles, minYear: minYr, allowRisky: Boolean(f["include-risky"]), allowOverBudget: Boolean(f["allow-over-budget"]) }).sort((a, b) => num(b.score, -1) - num(a.score, -1));
       res.push({ target: `${t.make} ${t.model}`, provider: r.provider || "live", ok: r.ok, error: r.error, filteredOut: enriched.length - qualifying.length, items: qualifying });
-      if (f.save && r.ok) qualifying.forEach((it) => addOrUpsertDeal(d, { ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.warning || "" }));
+      if (f.save && r.ok) qualifying.forEach((it) => addOrUpsertDeal(d, { ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.notes || it.warning || "" }));
     }
     emit(f, res, () => {
       res.forEach((r) => {
-        console.log(`\n${r.target} [${r.provider}]: ${r.ok ? `${r.items.length} qualifying listing(s)${r.filteredOut ? ` (${r.filteredOut} filtered out for OTD cap/reliability)` : ""}` : r.error}`);
-        r.items.forEach((i) => console.log(`  - [${i.grade || "-"} ${i.score || "-"}] Ask ${money(i.asking)} / Est OTD ${money(i.otd)} (mkt ${money(i.fairMarket)}) | ${i.year} ${i.make} ${i.model} ${i.trim || ""} | ${Number(i.mileage || 0).toLocaleString("en-US")} mi | ${i.location || ""} | VIN ${i.vin || "?"} -> ${i.url || ""}`));
+        console.log(`\n${r.target} [${r.provider}]: ${r.ok ? `${r.items.length} qualifying listing(s)${r.filteredOut ? ` (${r.filteredOut} filtered for OTD/reliability)` : ""}` : r.error}`);
+        r.items.forEach((i) => console.log(`  - [${i.grade || "-"} ${i.score || "-"}] Ask ${money(i.asking)} / Est OTD ${money(i.otd)} (mkt ${money(i.fairMarket)}) | ${i.year} ${i.make} ${i.model} ${i.trim || ""} | ${i.mileage ? `${Number(i.mileage).toLocaleString("en-US")} mi` : "mi TBD"} | ${i.seller_type} | ${i.location || ""} | ${i.vin ? `VIN ${i.vin}` : i.source} -> ${i.url || ""}`));
       });
     });
   },
