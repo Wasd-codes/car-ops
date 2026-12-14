@@ -1,0 +1,14 @@
+# Private user data & generated reports (never commit personal finances or VINs)
+car-ops-data/
+data/
+reports/
+outreach/
+buyer-profile.yml
+sources.yml
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+node_modules/

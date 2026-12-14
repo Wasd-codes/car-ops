@@ -1,0 +1,41 @@
+# Car-Ops Search Portals & Watchlist Configuration (US + International)
+
+portals:
+  # Core Aggregators & Dealer Portals (US)
+  autotempest: true
+  cargurus: true
+  cars_com: true
+  autotrader: true
+  autolist: true
+  truecar: true
+  edmunds: true
+  ebay_motors: true
+
+  # Private-Party Portals
+  craigslist: true
+  facebook_marketplace: true
+
+  # No-Haggle Benchmarks
+  carmax: true
+  carvana: true
+  echopark: false
+
+  # Fleet Direct-Buy Portals (toggle true for high-volume late-model sedans/SUVs)
+  hertz_sales: false
+  enterprise_sales: false
+
+  # Enthusiast / Collector Auctions (toggle true for rare trims & manuals)
+  bring_a_trailer: false
+  cars_and_bids: false
+  hemmings: false
+
+craigslist_region: "austin"   # Used for both deep links and live 'scan-live' RSS sweeps
+
+dealer_watchlist:
+  - name: "Example Local Franchise Dealer"
+    url: "https://example.com/used-inventory"
+    notes: "Low doc fee, no mandatory add-ons"
+
+dealer_blacklist:
+  - name: "Example Junk-Fee Auto Group"
+    reason: "Adds mandatory $1,995 reconditioning + $995 GPS pack to advertised price"

@@ -1,0 +1,72 @@
+# Car-Ops Buyer Profile
+# Keep this file private inside your local data directory (gitignored).
+
+buyer:
+  name: "Your Name"
+  country: "US"               # US | CA | UK | EU | AU
+  zip: "78701"
+  state: "TX"                 # 2-letter US state enables 50-state tax, doc-fee cap & trade-credit rules!
+  search_radius_miles: 150
+  sales_tax_rate_pct: 6.25
+  trade_in_tax_credit: true
+  est_title_reg_fee: 250
+  est_doc_fee_cap: 225
+
+budget:
+  max_otd: 22000
+  ideal_otd: 19500
+  payment_method: "finance"   # cash | finance
+  down_payment: 5000
+  target_apr_pct: 6.5
+  max_term_months: 60
+  max_monthly_payment: 350
+
+ownership:
+  miles_per_year: 12000
+  gas_price_per_gal: 3.35
+  years_to_own: 5
+  est_insurance_per_year: 1550
+  est_maint_per_year: 850
+
+criteria:
+  min_year: 2019
+  max_year: 2024
+  max_mileage: 75000
+  title_policy: "clean_only"  # clean_only | allow_rebuilt
+  max_accidents: 0
+  max_owners: 2
+  transmission: "any"         # any | automatic | manual
+  drivetrain: "any"           # any | fwd | rwd | awd | 4wd
+  seller_preference: "any"    # any | dealer | private | cpo
+  must_haves:
+    - "Backup camera"
+    - "Apple CarPlay / Android Auto"
+    - "Blind spot monitoring"
+  dealbreakers:
+    - "Salvage, flood, fire, or lemon title"
+    - "Structural or airbag-deployed accident"
+    - "Heavy undercarriage rust"
+    - "Unresolved major powertrain recall"
+
+targets:
+  - make: "Honda"
+    model: "Civic"
+    trims: ["EX", "EX-L", "Touring", "Sport Touring"]
+    min_year: 2020
+    max_price: 20500
+    max_mileage: 65000
+    notes: "Prefer 2.0L NA or well-maintained 1.5T with full oil-change history"
+  - make: "Toyota"
+    model: "Corolla"
+    trims: ["SE", "XSE", "Hybrid LE", "Hybrid XLE"]
+    min_year: 2020
+    max_price: 20000
+    max_mileage: 70000
+    notes: "Hybrid preferred for lower 5-year TCO"
+  - make: "Mazda"
+    model: "Mazda3"
+    trims: ["Select", "Preferred", "Premium"]
+    min_year: 2020
+    max_price: 19500
+    max_mileage: 65000
+    notes: "Great value alternative to Civic/Corolla; 6-speed traditional auto"
