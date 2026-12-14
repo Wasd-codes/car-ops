@@ -37,7 +37,7 @@ It combines:
 3. **Respect site access & anti-bot boundaries.** Never bypass CAPTCHAs, Cloudflare/bot walls, or paywalls (Carfax/AutoCheck). If `ingest` or `watch` reports `BOT_GATED`, respect it and ask the user to paste the ad text into `ingest --text` or chat.
 4. **Always compare on Adjusted True OTD (`OTD + Immediate 12-Month Deferred Maintenance`), never sticker price.**
 5. **Cross-platform paths only.** Always run `node "<skill_dir>/scripts/car-ops.mjs" ...` so commands work identically on macOS (`zsh`/`bash`) and Windows (`PowerShell`/`cmd`).
-6. **Honor `modes/_custom.md` overrides.** Check user rules in `modes/_custom.md` and `buyer-profile.yml` on every evaluation and negotiation.
+6. **Honor `modes/_custom.md` overrides & Strict Budget/Target Discipline.** Never silently relax the buyer's `budget.max_otd`, never swap their curated reliable target models for random over-budget or critical-pitfall cars (Jatco CVT, PowerShift DCT, Theta II, rebuilt/salvage) just to show listings. If live feeds return 0 qualifying target matches under `max_otd`, say so transparently and use official API keys (`MARKETCHECK_API_KEY`/`AUTO_DEV_API_KEY`) or batch-ingest the user's pasted search results / `.eml` alert emails via `ingest-alerts`.
 
 ---
 

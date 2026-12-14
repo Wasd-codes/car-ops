@@ -10,26 +10,18 @@ Read [references/sources.md](../references/sources.md) for portal strengths, dea
 1. **Read Buyer Profile**
    Load `<data_dir>/buyer-profile.yml` (and `<data_dir>/sources.yml` if present). If missing, run **Onboard Mode** first.
 
-2. **Generate Filtered Portal Search Links (20+ US & International Portals)**
-   Run:
+2. **Strict Target-First, Budget-First Live Discovery (Never Dump Random Over-Budget Cars)**
+   Run `scan-live` strictly against the user's `buyer-profile.yml` targets (which automatically enforces `est_otd <= budget.max_otd`, target make/model match, clean title, and zero critical powertrain pitfalls):
    ```
-   node "<skill_dir>/scripts/car-ops.mjs" search-urls
+   node "<skill_dir>/scripts/car-ops.mjs" scan-live --save
    ```
-   Supports US (`AutoTempest`, `CarGurus`, `Cars.com`, `Autotrader`, `Autolist`, `Craigslist By-Owner`, `Facebook Marketplace`, `eBay Motors`, `CarMax`, `Carvana`, `EchoPark`, `TrueCar`, `Edmunds`, `Hertz/Enterprise Car Sales`, `Bring a Trailer`, `Cars & Bids`, `Hemmings`) plus international regions (`CA`, `UK`, `EU`, `AU`).
-
-   **Automated Zero-Bot-Wall Discovery (2 Paths)**:
-   - **Path A — Official Live Inventory APIs** (if `MARKETCHECK_API_KEY` or `AUTO_DEV_API_KEY` is set in env or `~/.car-ops/.env`):
-     ```
-     node "<skill_dir>/scripts/car-ops.mjs" scan-live --save
-     ```
-     Pulls live structured JSON dealer inventory, auto-estimates Fair Market Value, auto-scores every car A+–F, and logs winners straight into `deals.tsv`.
-   - **Path B — Saved-Search Alert Emails / Batch Paste** (zero API keys, zero anti-bot walls!):
-     Ask the user to drop saved-search alert emails (`.eml`/`.html` from CarGurus, AutoTempest, Autotrader, Cars.com) into a folder or paste a search results page, then run:
-     ```
-     node "<skill_dir>/scripts/car-ops.mjs" ingest-alerts "<alert.eml or folder>" --min-grade B --save
-     ```
-     Splits multi-listing emails/pages into individual cars, deduplicates, auto-estimates Fair Market Value, auto-scores every listing, filters by `buyer-profile.yml`, and ranks the sharpest deals.
-   - Also run `check-model` on target vehicles to surface **zero-hype sister-car arbitrage** alternatives (e.g., Mazda CX-5 vs RAV4, Subaru Legacy vs Outback) that often save $2k–$5k!
+   - **HARD ANTI-GARBAGE RULE**: Never drop the user's target models or silently raise `max_otd` (e.g. pulling $11k–$13k random Versas/Volts for a $10k OTD buyer) just to return listings.
+   - If `scan-live` returns **0 qualifying target matches** because `MARKETCHECK_API_KEY` / `AUTO_DEV_API_KEY` is not set and CarGurus/AutoTempest/Cars.com/FB Marketplace block raw automated scraping:
+     1. State transparently why automated pulls returned 0 matches under `max_otd`.
+     2. Offer the **two highest-signal ways** to score real sub-budget target listings immediately:
+        - **Batch-Triage Pasted Results or Alert Emails**: Have the user copy-paste the listings from their target search (or save a CarGurus/AutoTempest `.eml` alert email) and run `ingest-alerts --stdin --save` — it instantly parses, filters by strict `max_otd` + reliability guardrails, values against Fair Market, and ranks the best `A+`–`B` buys.
+        - **Enable Free-Tier Live API**: Add `MARKETCHECK_API_KEY` or `AUTO_DEV_API_KEY` to `~/.car-ops/.env` so `scan-live` pulls nationwide sub-budget dealer listings directly as structured JSON.
+   - Also run `search-urls` when generating target-filtered deep links, and `check-model` to surface **zero-hype sister-car arbitrage** alternatives.
 
 3. **Live Web Discovery (Public Search)**
    - Run targeted public web searches for each target model + user's city/metro + year/price window to surface fresh dealer listings, certified pre-owned (CPO) specials, local credit-union repo/fleet listings, and forum/enthusiast classifieds.

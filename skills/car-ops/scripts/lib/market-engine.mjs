@@ -164,7 +164,7 @@ export function parseAlertEmailOrBatch(rawContent) {
  */
 export async function scanLiveInventoryApi({
   make, model, zip = "78701", radius = 150, minYear = 2018, maxYear = new Date().getFullYear(),
-  maxPrice = 25000, maxMileage = 80000, limit = 15, env = process.env,
+  maxPrice = 25000, maxMileage = 80000, limit = 15, env = process.env, offline = false,
 }) {
   // 1. Marketcheck API (free dev tier: MARKETCHECK_API_KEY)
   if (env.MARKETCHECK_API_KEY) {
@@ -208,10 +208,55 @@ export async function scanLiveInventoryApi({
     return { ok: true, provider: "auto.dev", totalFound: data.totalCount || items.length, items };
   }
 
+  // 3. Zero-API-key Live Fallback: CarMax public JSON — STRICT target make/model & budget match only (never random /cars/all!)
+  if (!offline && make && model) try {
+    const uri = `/cars/${make.toLowerCase()}/${model.toLowerCase()}`;
+    const cmUrl = `https://www.carmax.com/cars/api/search/run?uri=${encodeURIComponent(uri)}&skip=0&take=${Math.min(24, Math.max(limit * 2, 12))}&zipCode=${encodeURIComponent(zip)}&shipping=${radius}&sort=price-asc`;
+    const res = await fetch(cmUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Accept: "application/json" },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const mkL = make.toLowerCase(), modL = model.toLowerCase();
+      const items = (data.items || [])
+        .filter((l) =>
+          String(l.make || "").toLowerCase() === mkL &&
+          String(l.model || "").toLowerCase().includes(modL) &&
+          (!maxPrice || l.basePrice <= maxPrice) &&
+          (!maxMileage || l.mileage <= maxMileage) &&
+          (!minYear || l.year >= minYear) &&
+          (!radius || l.distance <= radius)
+        )
+        .slice(0, limit)
+        .map((l) => ({
+          year: l.year || "", make: l.make || make, model: l.model || model, trim: l.trim || "",
+          asking: l.basePrice || "", mileage: l.mileage || "", vin: l.vin || "", dom: "",
+          seller_type: "dealer", seller_name: `CarMax ${l.storeName || ""}`.trim(),
+          location: `${l.storeName || ""}, ${l.stateAbbreviation || ""} (${Math.round(l.distance || 0)} mi)`.trim(),
+          source: "CarMax", url: `https://www.carmax.com/car/${l.stockNumber}`,
+        }));
+      return { ok: true, provider: "carmax-live", totalFound: items.length, items };
+    }
+  } catch { /* fall through */ }
+
   return {
     ok: false,
     provider: "none",
-    error: "No live API key configured. Set AUTO_DEV_API_KEY or MARKETCHECK_API_KEY in ~/.car-ops/.env (free tiers available), or feed saved-search alert emails into 'car-ops ingest-alerts'.",
+    error: "No live API key configured (MARKETCHECK_API_KEY or AUTO_DEV_API_KEY in ~/.car-ops/.env). Major sub-$10k portals (CarGurus, AutoTempest, Cars.com, FB Marketplace) block direct scraping — paste search results or alert emails into 'ingest-alerts --stdin --save' for instant ranked triage.",
     items: [],
   };
+}
+
+/**
+ * Hard Guardrail Filter: strictly enforces OTD budget cap, mileage/year bounds, and critical powertrain dealbreakers.
+ */
+export function filterQualifyingLeads(leads, { maxOtd = 0, maxMileage = 0, minYear = 0, allowRisky = false, allowOverBudget = false } = {}) {
+  return (leads || []).filter((l) => {
+    if (!allowOverBudget && maxOtd > 0 && Number(l.otd || l.asking) > maxOtd) return false;
+    if (maxMileage > 0 && Number(l.mileage) > maxMileage) return false;
+    if (minYear > 0 && Number(l.year) > 0 && Number(l.year) < minYear) return false;
+    if (!allowRisky && (l.hasCriticalPitfall || ["salvage", "flood", "fire", "junk", "rebuilt", "lemon"].includes(String(l.title || "clean").toLowerCase()))) return false;
+    return true;
+  });
 }

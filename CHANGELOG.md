@@ -2,6 +2,11 @@
 
 All notable versions of **Car-Ops** are documented in this file.
 
+## [2.1.1] — Strict Budget, Target-Model & Reliability Guardrails
+- Fixed `scan-live` and `ingest-alerts` to **strictly enforce** `budget.max_otd`, target make/model match, clean titles, and zero critical powertrain pitfalls (`filterQualifyingLeads`).
+- Removed off-target `/cars/all` fallback so Car-Ops never dumps random over-budget or low-reliability vehicles just to fill output.
+- Updated `SKILL.md` and `modes/scan.md` with the Anti-Garbage Discovery Invariant.
+
 ## [2.1.0] — Market Valuation, Alert-Email Batch Ingest & Live Inventory APIs
 - Added **Market Engine** (`skills/car-ops/scripts/lib/market-engine.mjs`):
   - **Fair-Market Valuation Estimator (`market`)**: Brand depreciation retention curves, mileage/title/seller-type multipliers, and automatic **pipeline peer-comp blending** once 2+ matching cars exist in `deals.tsv`.

@@ -11,12 +11,12 @@ import { buildSearchUrls, scanCraigslistRss, parseCraigslistRss } from "./lib/po
 import { extractListingText, extractFromJsonLd, detectTrimAndSpecFraud, fetchListingUrl } from "./lib/ingest.mjs";
 import { auditDealerQuote, draftOutreach } from "./lib/quote-audit.mjs";
 import { renderCliDashboard, generateHtmlDashboard } from "./lib/dashboard.mjs";
-import { estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, loadEnvFile } from "./lib/market-engine.mjs";
+import { estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, loadEnvFile } from "./lib/market-engine.mjs";
 
 export {
   getStateRule, isRustBeltLocation, checkModelIntelligence, buildSearchUrls, parseCraigslistRss,
   extractListingText, extractFromJsonLd, detectTrimAndSpecFraud, auditDealerQuote, draftOutreach,
-  renderCliDashboard, generateHtmlDashboard, estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, loadEnvFile,
+  renderCliDashboard, generateHtmlDashboard, estimateFairMarket, parseAlertEmailOrBatch, scanLiveInventoryApi, filterQualifyingLeads, loadEnvFile,
 };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -367,30 +367,33 @@ const COMMANDS = {
     emit(f, est, () => console.log(`Fair Market (${est.confidence} conf, ${est.source}): ${money(est.fairMarket)} (range ${money(est.lowRange)}-${money(est.highRange)}) | Dealer ${money(est.dealerRetail)} | Private ${money(est.privateParty)}`));
   },
   async "scan-live"(_, f) {
-    const { d, prof, src, rows } = ctx(f), env = loadEnvFile(d), zip = f.zip || prof?.buyer?.zip || "78701", radius = num(f.radius, prof?.buyer?.search_radius_miles || 150), region = f["cl-region"] || src?.craigslist_region || "austin";
-    const useApi = Boolean(env.MARKETCHECK_API_KEY || env.AUTO_DEV_API_KEY);
+    const { d, prof, rows } = ctx(f), env = loadEnvFile(d), zip = f.zip || prof?.buyer?.zip || "78701", radius = num(f.radius, prof?.buyer?.search_radius_miles || 150);
+    const maxOtd = num(f["max-otd"], prof?.budget?.max_otd || 0);
+    const dealerMaxAsk = maxOtd ? calculateOtd({ state: prof?.buyer?.state || "", reverseOtd: maxOtd, taxRate: prof?.buyer?.sales_tax_rate_pct, docFee: prof?.buyer?.est_doc_fee_cap, titleReg: prof?.buyer?.est_title_reg_fee }).price : 0;
     const tracked = rows(), res = [];
     for (const t of targetsOf(f, prof)) {
-      const common = { make: t.make, model: t.model, minYear: num(t.min_year, 2018), maxYear: num(t.max_year, new Date().getFullYear()), maxPrice: num(t.max_price, 25000), maxMileage: num(t.max_mileage, 80000), limit: num(f.limit, 10) };
-      const r = useApi
-        ? await scanLiveInventoryApi({ ...common, zip, radius, env })
-        : await scanCraigslistRss({ ...common, region });
-      const scoredItems = (r.items || []).map((it) => {
+      const capPrice = num(f["max-price"], dealerMaxAsk || t.max_price || 25000);
+      const maxMiles = num(f["max-miles"], t.max_mileage || prof?.criteria?.max_mileage || 125000);
+      const minYr = num(f["min-year"], t.min_year || prof?.criteria?.min_year || 2012);
+      const r = await scanLiveInventoryApi({ make: t.make, model: t.model, zip, radius, minYear: minYr, maxYear: num(t.max_year, new Date().getFullYear()), maxPrice: capPrice, maxMileage: maxMiles, limit: num(f.limit, 15), env });
+      const enriched = (r.items || []).map((it) => {
         const asking = num(it.asking ?? it.price);
-        const mkt = estimateFairMarket({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage, sellerType: it.seller_type || "private", trim: it.trim, trackedRows: tracked });
+        const otd = asking ? Math.round(profOtd(prof, asking, { ...(it.seller_type === "private" && { docFee: 0 }) }).otdTotal) : 0;
+        const mkt = estimateFairMarket({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage, sellerType: it.seller_type || "dealer", trim: it.trim, trackedRows: tracked });
         const mi = checkModelIntelligence({ make: it.make || t.make, model: it.model || t.model, year: it.year, mileage: it.mileage });
+        const crit = mi.pitfalls.find((p) => p.severity === "critical");
         const sc = asking ? calculateDealScore({ asking, market: mkt.fairMarket, mileage: it.mileage, year: it.year, reliability: mi.recommendedReliabilityRating, dom: it.dom || 14, missingVin: !it.vin }) : null;
-        return { ...it, asking, fairMarket: mkt.fairMarket, grade: sc?.grade || "", score: sc?.score ?? "" };
-      }).sort((a, b) => num(b.score, -1) - num(a.score, -1));
-      res.push({ target: `${t.make} ${t.model}`, provider: r.provider || "craigslist-rss", ok: r.ok, error: r.error, items: scoredItems });
-      if (f.save && r.ok) scoredItems.forEach((it) => addOrUpsertDeal(d, { ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.title ? it.title.slice(0, 120) : "" }));
+        return { ...it, asking, otd, fairMarket: mkt.fairMarket, reliability: mi.recommendedReliabilityRating, hasCriticalPitfall: Boolean(crit), warning: crit?.issue || "", grade: sc?.grade || "", score: sc?.score ?? "" };
+      });
+      const qualifying = filterQualifyingLeads(enriched, { maxOtd, maxMileage: maxMiles, minYear: minYr, allowRisky: Boolean(f["include-risky"]), allowOverBudget: Boolean(f["allow-over-budget"]) }).sort((a, b) => num(b.score, -1) - num(a.score, -1));
+      res.push({ target: `${t.make} ${t.model}`, provider: r.provider || "live", ok: r.ok, error: r.error, filteredOut: enriched.length - qualifying.length, items: qualifying });
+      if (f.save && r.ok) qualifying.forEach((it) => addOrUpsertDeal(d, { ...it, make: it.make || t.make, model: it.model || t.model, market: it.fairMarket, status: "discovered", notes: it.warning || "" }));
     }
     emit(f, res, () => {
       res.forEach((r) => {
-        console.log(`\n${r.target} [${r.provider}]: ${r.ok ? `${r.items.length} lead(s)` : r.error}`);
-        r.items.forEach((i) => console.log(`  - [${i.grade || "-"}] ${money(i.asking)} (mkt ${money(i.fairMarket)}) | ${i.year || ""} ${i.make || ""} ${i.model || ""} ${i.trim || i.title || ""} -> ${i.url || i.link || ""}`));
+        console.log(`\n${r.target} [${r.provider}]: ${r.ok ? `${r.items.length} qualifying listing(s)${r.filteredOut ? ` (${r.filteredOut} filtered out for OTD cap/reliability)` : ""}` : r.error}`);
+        r.items.forEach((i) => console.log(`  - [${i.grade || "-"} ${i.score || "-"}] Ask ${money(i.asking)} / Est OTD ${money(i.otd)} (mkt ${money(i.fairMarket)}) | ${i.year} ${i.make} ${i.model} ${i.trim || ""} | ${Number(i.mileage || 0).toLocaleString("en-US")} mi | ${i.location || ""} | VIN ${i.vin || "?"} -> ${i.url || ""}`));
       });
-      if (!useApi && res.some((r) => !r.ok)) console.log("\nTip: Set AUTO_DEV_API_KEY or MARKETCHECK_API_KEY in ~/.car-ops/.env for official live JSON search, OR forward CarGurus/AutoTempest alert emails into 'car-ops ingest-alerts <file.eml> --save'.");
     });
   },
   "ingest-alerts"(pos, f) {
@@ -403,20 +406,20 @@ const COMMANDS = {
       raw = files.map((fp) => fs.readFileSync(fp, "utf8")).join("\n\n");
     } else die("Usage: ingest-alerts <alert.eml|folder> | --stdin [--save] [--min-grade B]");
 
-    const maxPrice = num(f["max-price"], prof?.budget?.max_otd || 0), maxMiles = num(f["max-miles"], prof?.criteria?.max_mileage || 0), minYear = num(f["min-year"], prof?.criteria?.min_year || 0);
+    const maxOtd = num(f["max-otd"], prof?.budget?.max_otd || 0), maxPrice = num(f["max-price"], 0), maxMiles = num(f["max-miles"], prof?.criteria?.max_mileage || 0), minYear = num(f["min-year"], prof?.criteria?.min_year || 0);
     const minGradeIdx = f["min-grade"] ? GRADES.indexOf(String(f["min-grade"]).toUpperCase()) : -1;
 
-    const leads = parseAlertEmailOrBatch(raw).map((ex) => {
+    const allParsed = parseAlertEmailOrBatch(raw).map((ex) => {
       const mkt = estimateFairMarket({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage, title: ex.title, sellerType: ex.seller_type || "dealer", trim: ex.trim, trackedRows: tracked });
       const mi = checkModelIntelligence({ make: ex.make, model: ex.model, year: ex.year, mileage: ex.mileage });
+      const crit = mi.pitfalls.find((p) => p.severity === "critical");
       const rustBelt = isRustBeltLocation(ex.location);
       const otdEst = ex.asking ? profOtd(prof, ex.asking, { ...(ex.seller_type === "private" && { docFee: 0 }) }) : null;
       const sc = ex.asking ? calculateDealScore({ asking: ex.asking, market: mkt.fairMarket, mileage: ex.mileage, year: ex.year, title: ex.title, accidents: ex.accidents || 0, owners: ex.owners || 1, reliability: mi.recommendedReliabilityRating, rustRisk: rustBelt ? 2 : 4, dom: ex.dom || 20, missingVin: !ex.vin }) : null;
-      return { ...ex, market: mkt.fairMarket, marketSource: mkt.source, otd: otdEst ? Math.round(otdEst.otdTotal) : "", grade: sc?.grade || "", score: sc?.score ?? "", reliability: mi.recommendedReliabilityRating, rustBelt };
-    }).filter((x) => {
+      return { ...ex, market: mkt.fairMarket, marketSource: mkt.source, otd: otdEst ? Math.round(otdEst.otdTotal) : "", grade: sc?.grade || "", score: sc?.score ?? "", reliability: mi.recommendedReliabilityRating, hasCriticalPitfall: Boolean(crit), rustBelt };
+    });
+    const leads = filterQualifyingLeads(allParsed, { maxOtd: maxPrice ? 0 : maxOtd, maxMileage: maxMiles, minYear, allowRisky: Boolean(f["include-risky"]), allowOverBudget: Boolean(f["allow-over-budget"]) }).filter((x) => {
       if (maxPrice && x.asking && x.asking > maxPrice) return false;
-      if (maxMiles && x.mileage && x.mileage > maxMiles) return false;
-      if (minYear && x.year && x.year < minYear) return false;
       if (minGradeIdx !== -1 && (!x.grade || GRADES.indexOf(x.grade) > minGradeIdx)) return false;
       return true;
     }).sort((a, b) => num(b.score, -1) - num(a.score, -1));

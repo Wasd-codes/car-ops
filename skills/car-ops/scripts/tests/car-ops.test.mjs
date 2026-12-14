@@ -27,6 +27,7 @@ import {
   estimateFairMarket,
   parseAlertEmailOrBatch,
   scanLiveInventoryApi,
+  filterQualifyingLeads,
   loadEnvFile,
   initWorkspace,
   addOrUpsertDeal,
@@ -382,20 +383,37 @@ Content-Transfer-Encoding: quoted-printable
     const emlPath = path.join(tmpDir, "daily-alert.eml");
     fs.writeFileSync(emlPath, sampleEml, "utf8");
 
+    // Strict default filters out rebuilt/critical-pitfall Altima AND keeps cars within max_otd ($22,000)
+    const strictRes = JSON.parse(
+      execFileSync(process.execPath, [CLI_PATH, "ingest-alerts", emlPath, "--dir", tmpDir, "--max-miles", "100000", "--min-year", "2015", "--json"], { encoding: "utf8" })
+    );
+    assert.equal(strictRes.leads.some((l) => l.make === "Nissan"), false);
+    assert.equal(strictRes.leads[0].make, "Mazda");
+
+    // With --include-risky --allow-over-budget, all 3 parsed leads are kept and ranked best-to-worst
     const res = JSON.parse(
-      execFileSync(process.execPath, [CLI_PATH, "ingest-alerts", emlPath, "--dir", tmpDir, "--max-miles", "100000", "--min-year", "2015", "--save", "--json"], { encoding: "utf8" })
+      execFileSync(process.execPath, [CLI_PATH, "ingest-alerts", emlPath, "--dir", tmpDir, "--max-miles", "100000", "--min-year", "2015", "--include-risky", "--allow-over-budget", "--save", "--json"], { encoding: "utf8" })
     );
     assert.equal(res.totalParsed, 3);
     assert.equal(res.savedCount, 3);
-    // Bargain Mazda CX-5 should outrank the rebuilt Nissan Altima!
     assert.equal(res.leads[0].make, "Mazda");
     assert.ok(res.leads[0].score > res.leads[res.leads.length - 1].score);
+
+    // Direct guardrail unit check: rejects over-budget OTD, rebuilt titles, and critical pitfalls
+    const guarded = filterQualifyingLeads([
+      { make: "Mazda", model: "Mazda3", year: 2016, asking: 8400, otd: 9100, mileage: 95000, title: "clean", hasCriticalPitfall: false },
+      { make: "Toyota", model: "Scion tC", year: 2014, asking: 11998, otd: 13128, mileage: 112940, title: "clean", hasCriticalPitfall: false },
+      { make: "Nissan", model: "Versa", year: 2015, asking: 8200, otd: 9400, mileage: 110000, title: "clean", hasCriticalPitfall: true },
+      { make: "Honda", model: "Civic", year: 2016, asking: 7900, otd: 8600, mileage: 98000, title: "rebuilt", hasCriticalPitfall: false },
+    ], { maxOtd: 10000, maxMileage: 125000, minYear: 2012 });
+    assert.equal(guarded.length, 1);
+    assert.equal(guarded[0].make, "Mazda");
 
     // .env loader + graceful no-key live API response
     fs.writeFileSync(path.join(tmpDir, ".env"), "AUTO_DEV_API_KEY=demo_key_123\n", "utf8");
     const env = loadEnvFile(tmpDir);
     assert.equal(env.AUTO_DEV_API_KEY, "demo_key_123");
-    const noKeyRes = await scanLiveInventoryApi({ make: "Honda", model: "Civic", env: {} });
+    const noKeyRes = await scanLiveInventoryApi({ make: "Honda", model: "Civic", env: {}, offline: true });
     assert.equal(noKeyRes.ok, false);
     assert.equal(noKeyRes.provider, "none");
   } finally {
